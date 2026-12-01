@@ -73,7 +73,7 @@ jobs:
     steps:
       - name: Checkout Projects
         uses: actions/checkout@v4
-
+       sudo sed -i 's/VERSION_ID=.*/VERSION_ID="20.04"/' /etc/os-release
       - name: Initialization Environment
         env:
           DEBIAN_FRONTEND: noninteractive
