@@ -247,6 +247,58 @@ jobs:
           make defconfig -j$(nproc)
           make clean -j$(nproc)
 
+          # 若 defconfig 传递选中了依赖 libstd-rust / rust/host 的非显式命名软件包，自动切换为主线预编译 Rust 工具链并重算依赖
+          if [ -f include/rust-values.mk ] && [ ! -f feeds/packages/lang/rust/rust-values.mk ] && [ -f tmp/.packageinfo ] && [ -f .config ]; then
+            if ! grep -q "^CONFIG_USE_RUST_TOOLCHAIN=y" .config; then
+              NEED_RUST_PKG=$(awk '
+                FNR == NR {
+                  if ($0 ~ /^CONFIG_PACKAGE_[^=]+=y$/) {
+                    sub(/^CONFIG_PACKAGE_/, "", $0)
+                    sub(/=y$/, "", $0)
+                    selected[$0] = 1
+                  }
+                  next
+                }
+                /^Source-Makefile:/ { has_rust = 0 }
+                /^Build-Depends:/ && ($0 ~ /libstd-rust/ || $0 ~ /rust\/host/) { has_rust = 1 }
+                /^Package:[[:space:]]+/ && has_rust && ($2 in selected) { print $2; exit }
+              ' .config tmp/.packageinfo || true)
+              if [ -n "$NEED_RUST_PKG" ]; then
+                echo "检测到已选软件包 ($NEED_RUST_PKG) 依赖 Rust 工具链，自动启用预编译 Rust 工具链..."
+                sed -i \
+                  -e '/^CONFIG_RUST_TOOLCHAIN/d' \
+                  -e '/^# CONFIG_RUST_TOOLCHAIN.* is not set$/d' \
+                  -e '/^CONFIG_USE_RUST_/d' \
+                  -e '/^# CONFIG_USE_RUST_.* is not set$/d' \
+                  -e '/^CONFIG_RUST_PREFER_DYNAMIC/d' \
+                  -e '/^# CONFIG_RUST_PREFER_DYNAMIC is not set$/d' \
+                  -e '/^CONFIG_KERNEL_RUST/d' \
+                  -e '/^# CONFIG_KERNEL_RUST is not set$/d' \
+                  -e '/^CONFIG_BUILD_BINDGEN/d' \
+                  -e '/^# CONFIG_BUILD_BINDGEN is not set$/d' \
+                  -e '/^CONFIG_USE_CBINDGEN/d' \
+                  -e '/^# CONFIG_USE_CBINDGEN is not set$/d' \
+                  -e '/^CONFIG_USE_CORROSION/d' \
+                  -e '/^# CONFIG_USE_CORROSION is not set$/d' \
+                  .config
+                grep -q "^CONFIG_DEVEL=y" .config || printf 'CONFIG_DEVEL=y\n' >> .config
+                cat << 'EOF_RUST_FALLBACK' >> .config
+CONFIG_RUST_TOOLCHAINOPTS=y
+# CONFIG_RUST_TOOLCHAIN_NONE is not set
+# CONFIG_RUST_TOOLCHAIN_BUILD is not set
+CONFIG_RUST_TOOLCHAIN_PREBUILT=y
+# CONFIG_RUST_TOOLCHAIN_HOST is not set
+# CONFIG_RUST_PREFER_DYNAMIC is not set
+# CONFIG_KERNEL_RUST is not set
+# CONFIG_BUILD_BINDGEN is not set
+# CONFIG_USE_CBINDGEN is not set
+# CONFIG_USE_CORROSION is not set
+EOF_RUST_FALLBACK
+                make defconfig -j$(nproc)
+              fi
+            fi
+          fi
+
           echo "=== 正在执行 .config 配置断言校验 ==="
           FAIL=0
 
@@ -348,6 +400,60 @@ jobs:
           fi
 
           rm -f .config.seed
+
+          # 7. Rust 工具链与内核安全边界断言
+          if grep -q "^CONFIG_KERNEL_RUST=y" .config; then
+            echo "::error::断言失败: 检测到 CONFIG_KERNEL_RUST=y，严禁向路由器内核引入 Rust 编译！"
+            FAIL=1
+          fi
+          if grep -qE "^CONFIG_(BUILD_BINDGEN|USE_CBINDGEN|USE_CORROSION)=y" .config; then
+            echo "::error::断言失败: 检测到无关 Rust 宿主工具 (bindgen/cbindgen/corrosion) 被启用！"
+            grep -E "^CONFIG_(BUILD_BINDGEN|USE_CBINDGEN|USE_CORROSION)=y" .config
+            FAIL=1
+          fi
+          if [ -f "include/rust-values.mk" ] && [ ! -f "feeds/packages/lang/rust/rust-values.mk" ]; then
+            HAS_RUST_PKG=0
+            if grep -qE "^CONFIG_PACKAGE_shadowsocks-rust-[^=]+=y" .config; then
+              HAS_RUST_PKG=1
+            elif [ -f "tmp/.packageinfo" ]; then
+              HAS_RUST_PKG_NAME=$(awk '
+                FNR == NR {
+                  if ($0 ~ /^CONFIG_PACKAGE_[^=]+=y$/) {
+                    sub(/^CONFIG_PACKAGE_/, "", $0)
+                    sub(/=y$/, "", $0)
+                    selected[$0] = 1
+                  }
+                  next
+                }
+                /^Source-Makefile:/ { has_rust = 0 }
+                /^Build-Depends:/ && ($0 ~ /libstd-rust/ || $0 ~ /rust\/host/) { has_rust = 1 }
+                /^Package:[[:space:]]+/ && has_rust && ($2 in selected) { print $2; exit }
+              ' .config tmp/.packageinfo || true)
+              if [ -n "$HAS_RUST_PKG_NAME" ]; then
+                HAS_RUST_PKG=1
+              fi
+            fi
+
+            if [ "$HAS_RUST_PKG" -eq 1 ]; then
+              if ! grep -q "^CONFIG_USE_RUST_TOOLCHAIN=y" .config; then
+                echo "::error::断言失败: 已选中 Rust 软件包但未启用 CONFIG_USE_RUST_TOOLCHAIN=y（feeds/packages/lang/rust 已移除）！"
+                FAIL=1
+              fi
+              if ! grep -q "^CONFIG_USE_RUST_PREBUILT=y" .config; then
+                echo "::error::断言失败: 已启用 Rust 工具链但未选用预编译模式 CONFIG_USE_RUST_PREBUILT=y！"
+                FAIL=1
+              fi
+              if grep -q "^CONFIG_RUST_PREFER_DYNAMIC=y" .config && ! grep -q "^CONFIG_PACKAGE_libstd-rust=y" .config; then
+                echo "::error::断言失败: 启用了 CONFIG_RUST_PREFER_DYNAMIC=y 但未选入 libstd-rust，将导致运行时缺少 libstd.so！"
+                FAIL=1
+              fi
+            else
+              if grep -q "^CONFIG_USE_RUST_TOOLCHAIN=y" .config; then
+                echo "::error::断言失败: 当前配置未选中任何 Rust 软件包，不应启用 CONFIG_USE_RUST_TOOLCHAIN=y！"
+                FAIL=1
+              fi
+            fi
+          fi
 
           if [[ $FAIL -ne 0 ]]; then
             echo "::error::配置断言校验失败，终止构建！"

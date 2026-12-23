@@ -5,10 +5,61 @@
 set -euo pipefail
 
 RUST_FEED="$PWD/feeds/packages/lang/rust"
+RUST_VALUES="$RUST_FEED/rust-values.mk"
 RUST_MAKEFILE="$RUST_FEED/Makefile"
+CORE_RUST_VALUES="$PWD/include/rust-values.mk"
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 REPORT_DIR="${GITHUB_WORKSPACE:-$PWD}/build-reports"
 mkdir -p "$REPORT_DIR"
+
+if [ -f .config ] && grep -q '^CONFIG_KERNEL_RUST=y' .config; then
+	echo "CONFIG_KERNEL_RUST=y is prohibited for AX6600 kernel builds" >&2
+	exit 1
+fi
+
+if [ -f .config ] && grep -q '^CONFIG_USE_RUST_TOOLCHAIN=y' .config; then
+	RUST_VERSION=""
+	RUST_TARGET=""
+	if [ -f "$CORE_RUST_VALUES" ]; then
+		RUST_VERSION=$(sed -n 's/^RUST_VERSION:=//p' "$CORE_RUST_VALUES" | head -n 1)
+		if [ -f "$PWD/rules.mk" ]; then
+			RUST_TARGET=$(make --no-print-directory -s -f - TOPDIR="$PWD" ci-rust-target 2>/dev/null <<'MAKE' || true
+include $(TOPDIR)/rules.mk
+include $(TOPDIR)/include/rust-values.mk
+.PHONY: ci-rust-target
+ci-rust-target:
+	@printf '%s\n' '$(RUSTC_TARGET_ARCH)'
+MAKE
+)
+		fi
+	fi
+
+	RUST_MODE="unknown"
+	if grep -q '^CONFIG_USE_RUST_PREBUILT=y' .config; then
+		RUST_MODE="prebuilt"
+	elif grep -q '^CONFIG_USE_RUST_BUILD=y' .config; then
+		RUST_MODE="build"
+	elif grep -q '^CONFIG_USE_RUST_HOST=y' .config; then
+		RUST_MODE="host"
+	fi
+
+	{
+		printf 'Rust toolchain: core-tree (%s)\n' "$RUST_MODE"
+		[ -n "$RUST_VERSION" ] && printf 'Rust version: %s\n' "$RUST_VERSION"
+		[ -n "$RUST_TARGET" ] && printf 'Rust target: %s\n' "$RUST_TARGET"
+		printf 'Kernel Rust: disabled\n'
+	} | tee "$REPORT_DIR/rust-toolchain.txt"
+	exit 0
+fi
+
+if [ ! -f "$RUST_VALUES" ] || [ ! -f "$RUST_MAKEFILE" ]; then
+	if [ -f "$CORE_RUST_VALUES" ] && [ -f .config ] && grep -qE '^CONFIG_PACKAGE_shadowsocks-rust-[^=]+=y' .config; then
+		echo "Rust package selected without CONFIG_USE_RUST_TOOLCHAIN=y and $RUST_VALUES is absent" >&2
+		exit 1
+	fi
+	printf 'Rust toolchain: disabled (not required; %s absent)\n' "$RUST_VALUES" | tee "$REPORT_DIR/rust-toolchain.txt"
+	exit 0
+fi
 
 # Ask the feed for its target triple so CI and OpenWrt use the same mapping.
 RUST_TARGET=$(make --no-print-directory -s -f - TOPDIR="$PWD" ci-rust-target <<'MAKE'
