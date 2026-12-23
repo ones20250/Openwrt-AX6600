@@ -65,22 +65,47 @@ printf 'int wrt_bpf_smoke(void) { return 0; }\n' > "$LLVM_SMOKE/smoke.c"
 sed -i '/^CONFIG_BPF_TOOLCHAIN_/d; /^# CONFIG_BPF_TOOLCHAIN_.* is not set$/d' .config
 printf 'CONFIG_BPF_TOOLCHAIN_HOST=y\nCONFIG_BPF_TOOLCHAIN_HOST_PATH="%s"\n' "$LLVM_ROOT" >> .config
 
-config_symbol_enabled() {
+config_symbol_state() {
 	local sym="$1"
-	local last
-	last=$(grep -E "^(#?[[:space:]]*)?${sym}(=|[[:space:]])" .config 2>/dev/null | tail -n 1 || true)
-	[ "$last" = "${sym}=y" ]
+	awk -v sym="$sym" '
+		BEGIN { state = ""; n = length(sym) }
+		{
+			sub(/\r$/, "", $0)
+			if (substr($0, 1, 1) == "#") {
+				line = substr($0, 2)
+				sub(/^[[:space:]]+/, "", line)
+				if (substr(line, 1, n) == sym) {
+					rest = substr(line, n + 1)
+					if (rest ~ /^(=|[[:space:]]|$)/) state = "n"
+				}
+			} else if (substr($0, 1, n) == sym) {
+				rest = substr($0, n + 1)
+				if (rest ~ /^=y([[:space:]]|$)/) state = "y"
+				else if (rest ~ /^=m([[:space:]]|$)/) state = "m"
+				else if (rest ~ /^=/) state = "n"
+			}
+		}
+		END { print state }
+	' .config 2>/dev/null || true
+}
+
+config_symbol_enabled() {
+	[ "$(config_symbol_state "$1")" = "y" ]
+}
+
+config_package_selected() {
+	case "$(config_symbol_state "$1")" in
+		y|m) return 0 ;;
+		*) return 1 ;;
+	esac
 }
 
 config_symbol_explicitly_disabled() {
-	local sym="$1"
-	local last
-	last=$(grep -E "^(#?[[:space:]]*)?${sym}(=|[[:space:]])" .config 2>/dev/null | tail -n 1 || true)
-	[ -n "$last" ] && [ "$last" != "${sym}=y" ]
+	[ "$(config_symbol_state "$1")" = "n" ]
 }
 
 detect_rust_needed() {
-	local sym pkg parent
+	local sym pkg parent pkg_match
 	for sym in \
 		CONFIG_USE_RUST_TOOLCHAIN \
 		CONFIG_USE_RUST_PREBUILT \
@@ -98,17 +123,17 @@ detect_rust_needed() {
 		[ -n "$sym" ] || continue
 		if [[ "$sym" =~ ^(CONFIG_PACKAGE_[^=]+)_INCLUDE_ ]]; then
 			parent="${BASH_REMATCH[1]}"
-			if config_symbol_explicitly_disabled "$parent"; then
+			if ! config_package_selected "$parent"; then
 				continue
 			fi
 		fi
-		if config_symbol_enabled "$sym"; then
+		if config_package_selected "$sym"; then
 			return 0
 		fi
 	done < <(grep -oiE '^CONFIG_PACKAGE_[A-Za-z0-9_+-]+' .config 2>/dev/null | grep -iE '(^|[_-])rust([_-]|$)' | sort -u || true)
 
 	for pkg in luci-app-passwall2 luci-app-passwall; do
-		if config_symbol_enabled "CONFIG_PACKAGE_${pkg}"; then
+		if config_package_selected "CONFIG_PACKAGE_${pkg}"; then
 			if ! config_symbol_explicitly_disabled "CONFIG_PACKAGE_${pkg}_INCLUDE_Shadowsocks_Rust_Client" || \
 			   config_symbol_enabled "CONFIG_PACKAGE_${pkg}_INCLUDE_Shadowsocks_Rust_Server"; then
 				return 0
@@ -116,17 +141,63 @@ detect_rust_needed() {
 		fi
 	done
 
-	if [ -f tmp/.packageinfo ]; then
-		while IFS= read -r pkg; do
-			[ -n "$pkg" ] || continue
-			if config_symbol_enabled "CONFIG_PACKAGE_${pkg}"; then
-				return 0
-			fi
-		done < <(awk '
-			/^Source-Makefile:/ { has_rust = 0 }
-			/^Build-Depends:/ && ($0 ~ /libstd-rust/ || $0 ~ /rust\/host/) { has_rust = 1 }
-			/^Package:[[:space:]]+/ && has_rust { print $2 }
-		' tmp/.packageinfo 2>/dev/null || true)
+	if [ -f tmp/.packageinfo ] && [ -f .config ]; then
+		pkg_match=$(awk '
+			FNR == NR {
+				sub(/\r$/, "", $0)
+				if ($0 ~ /^#[[:space:]]*CONFIG_PACKAGE_[^=[:space:]]+/) {
+					s = $0
+					sub(/^#[[:space:]]*CONFIG_PACKAGE_/, "", s)
+					sub(/[[:space:]].*$/, "", s)
+					sub(/=.*$/, "", s)
+					delete selected[s]
+				} else if ($0 ~ /^CONFIG_PACKAGE_[^=]+=(y|m)([[:space:]]|$)/) {
+					s = $0
+					sub(/^CONFIG_PACKAGE_/, "", s)
+					sub(/=.*$/, "", s)
+					selected[s] = 1
+				} else if ($0 ~ /^CONFIG_PACKAGE_[^=]+=/) {
+					s = $0
+					sub(/^CONFIG_PACKAGE_/, "", s)
+					sub(/=.*$/, "", s)
+					delete selected[s]
+				}
+				next
+			}
+			/^Source-Makefile:/ {
+				has_rust = 0
+				delete cond_pkg
+			}
+			/^Build-Depends(\/host)?:/ {
+				n = split($0, toks, /[[:space:]]+/)
+				for (i = 2; i <= n; i++) {
+					tok = toks[i]
+					if (tok ~ /(^|:)(libstd-rust|rust\/host)$/) {
+						if (tok ~ /^\+?PACKAGE_[^:]+:/) {
+							dep = tok
+							sub(/^\+?PACKAGE_/, "", dep)
+							sub(/:.*$/, "", dep)
+							if (dep in selected) {
+								cond_pkg[dep] = 1
+							}
+						} else {
+							has_rust = 1
+						}
+					}
+				}
+			}
+			/^Package:[[:space:]]+/ {
+				pkg = $2
+				sub(/\r$/, "", pkg)
+				if ((has_rust || (pkg in cond_pkg)) && (pkg in selected)) {
+					print pkg
+					exit
+				}
+			}
+		' .config tmp/.packageinfo 2>/dev/null || true)
+		if [ -n "$pkg_match" ]; then
+			return 0
+		fi
 	fi
 
 	return 1
@@ -170,6 +241,9 @@ CONFIG_RUST_TOOLCHAIN_PREBUILT=y
 EOF_RUST_ON
 		CORE_RUST_MODE="prebuilt (core-tree, static-libstd, kernel-rust=n)"
 	else
+		if config_symbol_enabled CONFIG_EXPERIMENTAL && ! config_symbol_enabled CONFIG_DEVEL; then
+			printf 'CONFIG_DEVEL=y\n' >> .config
+		fi
 		cat << 'EOF_RUST_OFF' >> .config
 CONFIG_RUST_TOOLCHAINOPTS=y
 CONFIG_RUST_TOOLCHAIN_NONE=y

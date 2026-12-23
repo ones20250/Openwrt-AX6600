@@ -252,16 +252,45 @@ jobs:
             if ! grep -q "^CONFIG_USE_RUST_TOOLCHAIN=y" .config; then
               NEED_RUST_PKG=$(awk '
                 FNR == NR {
-                  if ($0 ~ /^CONFIG_PACKAGE_[^=]+=y$/) {
-                    sub(/^CONFIG_PACKAGE_/, "", $0)
-                    sub(/=y$/, "", $0)
-                    selected[$0] = 1
+                  sub(/\r$/, "", $0)
+                  if ($0 ~ /^CONFIG_PACKAGE_[^=]+=(y|m)([[:space:]]|$)/) {
+                    s = $0
+                    sub(/^CONFIG_PACKAGE_/, "", s)
+                    sub(/=.*$/, "", s)
+                    selected[s] = 1
                   }
                   next
                 }
-                /^Source-Makefile:/ { has_rust = 0 }
-                /^Build-Depends:/ && ($0 ~ /libstd-rust/ || $0 ~ /rust\/host/) { has_rust = 1 }
-                /^Package:[[:space:]]+/ && has_rust && ($2 in selected) { print $2; exit }
+                /^Source-Makefile:/ {
+                  has_rust = 0
+                  delete cond_pkg
+                }
+                /^Build-Depends(\/host)?:/ {
+                  n = split($0, toks, /[[:space:]]+/)
+                  for (i = 2; i <= n; i++) {
+                    tok = toks[i]
+                    if (tok ~ /(^|:)(libstd-rust|rust\/host)$/) {
+                      if (tok ~ /^\+?PACKAGE_[^:]+:/) {
+                        dep = tok
+                        sub(/^\+?PACKAGE_/, "", dep)
+                        sub(/:.*$/, "", dep)
+                        if (dep in selected) {
+                          cond_pkg[dep] = 1
+                        }
+                      } else {
+                        has_rust = 1
+                      }
+                    }
+                  }
+                }
+                /^Package:[[:space:]]+/ {
+                  pkg = $2
+                  sub(/\r$/, "", pkg)
+                  if ((has_rust || (pkg in cond_pkg)) && (pkg in selected)) {
+                    print pkg
+                    exit
+                  }
+                }
               ' .config tmp/.packageinfo || true)
               if [ -n "$NEED_RUST_PKG" ]; then
                 echo "检测到已选软件包 ($NEED_RUST_PKG) 依赖 Rust 工具链，自动启用预编译 Rust 工具链..."
@@ -413,21 +442,50 @@ EOF_RUST_FALLBACK
           fi
           if [ -f "include/rust-values.mk" ] && [ ! -f "feeds/packages/lang/rust/rust-values.mk" ]; then
             HAS_RUST_PKG=0
-            if grep -qE "^CONFIG_PACKAGE_shadowsocks-rust-[^=]+=y" .config; then
+            if grep -qE "^CONFIG_PACKAGE_shadowsocks-rust-[^=]+=(y|m)([[:space:]]|$)" .config; then
               HAS_RUST_PKG=1
             elif [ -f "tmp/.packageinfo" ]; then
               HAS_RUST_PKG_NAME=$(awk '
                 FNR == NR {
-                  if ($0 ~ /^CONFIG_PACKAGE_[^=]+=y$/) {
-                    sub(/^CONFIG_PACKAGE_/, "", $0)
-                    sub(/=y$/, "", $0)
-                    selected[$0] = 1
+                  sub(/\r$/, "", $0)
+                  if ($0 ~ /^CONFIG_PACKAGE_[^=]+=(y|m)([[:space:]]|$)/) {
+                    s = $0
+                    sub(/^CONFIG_PACKAGE_/, "", s)
+                    sub(/=.*$/, "", s)
+                    selected[s] = 1
                   }
                   next
                 }
-                /^Source-Makefile:/ { has_rust = 0 }
-                /^Build-Depends:/ && ($0 ~ /libstd-rust/ || $0 ~ /rust\/host/) { has_rust = 1 }
-                /^Package:[[:space:]]+/ && has_rust && ($2 in selected) { print $2; exit }
+                /^Source-Makefile:/ {
+                  has_rust = 0
+                  delete cond_pkg
+                }
+                /^Build-Depends(\/host)?:/ {
+                  n = split($0, toks, /[[:space:]]+/)
+                  for (i = 2; i <= n; i++) {
+                    tok = toks[i]
+                    if (tok ~ /(^|:)(libstd-rust|rust\/host)$/) {
+                      if (tok ~ /^\+?PACKAGE_[^:]+:/) {
+                        dep = tok
+                        sub(/^\+?PACKAGE_/, "", dep)
+                        sub(/:.*$/, "", dep)
+                        if (dep in selected) {
+                          cond_pkg[dep] = 1
+                        }
+                      } else {
+                        has_rust = 1
+                      }
+                    }
+                  }
+                }
+                /^Package:[[:space:]]+/ {
+                  pkg = $2
+                  sub(/\r$/, "", pkg)
+                  if ((has_rust || (pkg in cond_pkg)) && (pkg in selected)) {
+                    print pkg
+                    exit
+                  }
+                }
               ' .config tmp/.packageinfo || true)
               if [ -n "$HAS_RUST_PKG_NAME" ]; then
                 HAS_RUST_PKG=1

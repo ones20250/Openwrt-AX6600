@@ -444,6 +444,172 @@ if [ "$RC9B" -eq 0 ]; then
 	echo "FAIL: prepare-rust.sh should fail when shadowsocks-rust is enabled without USE_RUST_TOOLCHAIN!" >&2
 	exit 1
 fi
+
+W9C="$TMP_DIR/w9c"
+setup_core_tree "$W9C"
+printf 'CONFIG_USE_RUST_TOOLCHAIN=y\nCONFIG_BUILD_BINDGEN=y\n' > "$W9C/.config"
+set +e
+run_prepare_rust "$W9C" 2>/dev/null
+RC9C=$?
+set -e
+if [ "$RC9C" -eq 0 ]; then
+	echo "FAIL: prepare-rust.sh should fail when CONFIG_BUILD_BINDGEN=y!" >&2
+	exit 1
+fi
+
+W9D="$TMP_DIR/w9d"
+setup_core_tree "$W9D"
+mkdir -p "$W9D/tmp"
+printf 'CONFIG_PACKAGE_ripgrep=m\n' > "$W9D/.config"
+cat << 'EOF' > "$W9D/tmp/.packageinfo"
+Source-Makefile: feeds/packages/utils/ripgrep/Makefile
+Build-Depends: USE_RUST_TOOLCHAIN:libstd-rust !USE_RUST_TOOLCHAIN:rust/host
+Package: ripgrep
+EOF
+set +e
+run_prepare_rust "$W9D" 2>/dev/null
+RC9D=$?
+set -e
+if [ "$RC9D" -eq 0 ]; then
+	echo "FAIL: prepare-rust.sh should fail when ripgrep=m is selected without USE_RUST_TOOLCHAIN!" >&2
+	exit 1
+fi
 echo "PASS: prepare-rust.sh defensive guards verified."
+
+# -----------------------------------------------------------------------------
+# Test 10: =m (ipk module) Rust packages handled end-to-end
+# -----------------------------------------------------------------------------
+echo "--- Test 10: =m module Rust packages trigger prebuilt Rust and pass #7 ---"
+W10="$TMP_DIR/w10"
+setup_core_tree "$W10"
+cat "$REPO_ROOT/Config/IPQ60XX-WIFI-YES.txt" "$REPO_ROOT/Config/GENERAL_AX6600.txt" > "$W10/.config"
+printf 'CONFIG_PACKAGE_shadowsocks-rust-sslocal=m\n' >> "$W10/.config"
+run_prepare_host "$W10"
+grep -Fxq "CONFIG_RUST_TOOLCHAIN_PREBUILT=y" "$W10/.config"
+grep -Fxq "# CONFIG_RUST_PREFER_DYNAMIC is not set" "$W10/.config"
+
+run_assert_case "10a. Allow shadowsocks-rust-sslocal=m with prebuilt Rust" \
+"CONFIG_USE_RUST_TOOLCHAIN=y
+CONFIG_USE_RUST_PREBUILT=y
+CONFIG_PACKAGE_shadowsocks-rust-sslocal=m" 0
+
+run_assert_case "10b. Reject shadowsocks-rust-sslocal=m without USE_RUST_TOOLCHAIN" \
+"CONFIG_PACKAGE_shadowsocks-rust-sslocal=m" 1
+
+W10M="$TMP_DIR/w10m"
+setup_core_tree "$W10M"
+mkdir -p "$W10M/tmp"
+cat << 'EOF' > "$W10M/.config"
+CONFIG_DEVEL=y
+CONFIG_PACKAGE_ripgrep=m
+CONFIG_RUST_TOOLCHAINOPTS=y
+CONFIG_RUST_TOOLCHAIN_NONE=y
+EOF
+cat << 'EOF' > "$W10M/tmp/.packageinfo"
+Source-Makefile: feeds/packages/utils/ripgrep/Makefile
+Build-Depends/host: rust/host
+Package: ripgrep
+EOF
+MOCK_MAKE_LOG="$W10M/make.log" PATH="$MOCK_BIN:$PATH" "$BASH_BIN" "$FALLBACK_SCRIPT" "$W10M" >/dev/null
+grep -Fxq "CONFIG_RUST_TOOLCHAIN_PREBUILT=y" "$W10M/.config"
+echo "PASS: =m Rust packages and Build-Depends/host: rust/host handled cleanly."
+
+# -----------------------------------------------------------------------------
+# Test 11: Orphan _INCLUDE_ option, EXPERIMENTAL without DEVEL, and '+' pkg names
+# -----------------------------------------------------------------------------
+echo "--- Test 11: Edge cases (orphan _INCLUDE_, EXPERIMENTAL w/o DEVEL, '+' in name) ---"
+W11A="$TMP_DIR/w11a"
+setup_core_tree "$W11A"
+cat "$REPO_ROOT/Config/IPQ60XX-WIFI-YES.txt" "$REPO_ROOT/Config/GENERAL_AX6600.txt" > "$W11A/.config"
+printf 'CONFIG_PACKAGE_luci-app-passwall2_INCLUDE_Shadowsocks_Rust_Client=y\n' >> "$W11A/.config"
+run_prepare_host "$W11A"
+grep -Fxq "CONFIG_RUST_TOOLCHAIN_NONE=y" "$W11A/.config"
+
+W11B="$TMP_DIR/w11b"
+setup_core_tree "$W11B"
+cat "$REPO_ROOT/Config/IPQ60XX-WIFI-YES.txt" > "$W11B/.config"
+printf 'CONFIG_EXPERIMENTAL=y\n' >> "$W11B/.config"
+run_prepare_host "$W11B"
+grep -Fxq "CONFIG_DEVEL=y" "$W11B/.config"
+grep -Fxq "CONFIG_RUST_TOOLCHAINOPTS=y" "$W11B/.config"
+grep -Fxq "CONFIG_RUST_TOOLCHAIN_NONE=y" "$W11B/.config"
+
+W11C="$TMP_DIR/w11c"
+setup_core_tree "$W11C"
+cat "$REPO_ROOT/Config/IPQ60XX-WIFI-YES.txt" "$REPO_ROOT/Config/GENERAL_AX6600.txt" > "$W11C/.config"
+printf 'CONFIG_PACKAGE_foo+bar-rust=y\n' >> "$W11C/.config"
+run_prepare_host "$W11C"
+grep -Fxq "CONFIG_RUST_TOOLCHAIN_PREBUILT=y" "$W11C/.config"
+echo "PASS: Orphan _INCLUDE_, EXPERIMENTAL w/o DEVEL, and '+' package names handled safely."
+
+# -----------------------------------------------------------------------------
+# Test 12: Multi-package Source-Makefile with conditional PACKAGE_<pkg>:libstd-rust
+# -----------------------------------------------------------------------------
+echo "--- Test 12: Conditional PACKAGE_<pkg>:libstd-rust scoping in tmp/.packageinfo ---"
+W12="$TMP_DIR/w12"
+setup_core_tree "$W12"
+mkdir -p "$W12/tmp"
+cat "$REPO_ROOT/Config/IPQ60XX-WIFI-YES.txt" "$REPO_ROOT/Config/GENERAL_AX6600.txt" > "$W12/.config"
+printf 'CONFIG_PACKAGE_sub_c=y\n' >> "$W12/.config"
+cat << 'EOF' > "$W12/tmp/.packageinfo"
+Source-Makefile: feeds/packages/utils/multi/Makefile
+Build-Depends: PACKAGE_sub_rust:libstd-rust PACKAGE_sub_rust:rust/host
+Package: sub_c
+Package: sub_rust
+EOF
+run_prepare_host "$W12"
+grep -Fxq "CONFIG_RUST_TOOLCHAIN_NONE=y" "$W12/.config"
+
+printf 'CONFIG_PACKAGE_sub_rust=y\n' >> "$W12/.config"
+run_prepare_host "$W12"
+grep -Fxq "CONFIG_RUST_TOOLCHAIN_PREBUILT=y" "$W12/.config"
+echo "PASS: Conditional PACKAGE_<pkg>:libstd-rust avoids false positives on sibling packages."
+
+# -----------------------------------------------------------------------------
+# Test 13: collect-build-reports.sh probes STAGING_DIR_HOST in core-tree mode
+# -----------------------------------------------------------------------------
+echo "--- Test 13: collect-build-reports.sh core-tree rustc path detection ---"
+COLLECT_REPORTS="$REPO_ROOT/.github/scripts/collect-build-reports.sh"
+if ! grep -Fq 'CONFIG_USE_RUST_TOOLCHAIN' "$COLLECT_REPORTS" || ! grep -Fq '$(STAGING_DIR_HOST)/bin' "$COLLECT_REPORTS"; then
+	echo "FAIL: collect-build-reports.sh does not support STAGING_DIR_HOST under CONFIG_USE_RUST_TOOLCHAIN!" >&2
+	exit 1
+fi
+W13="$TMP_DIR/w13"
+mkdir -p "$W13/scripts" "$W13/staging_dir/host/bin" "$W13/build-reports"
+touch "$W13/rules.mk"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$W13/scripts/feeds"
+printf '#!/usr/bin/env bash\necho "rustc 1.99.1"\n' > "$W13/staging_dir/host/bin/rustc"
+printf '#!/usr/bin/env bash\necho "cargo 1.99.1"\n' > "$W13/staging_dir/host/bin/cargo"
+chmod +x "$W13/scripts/feeds" "$W13/staging_dir/host/bin/rustc" "$W13/staging_dir/host/bin/cargo"
+git -C "$W13" init -q
+git -C "$W13" config user.email "test@example.com"
+git -C "$W13" config user.name "Test"
+git -C "$W13" add rules.mk
+git -C "$W13" commit -q -m "init"
+printf 'CONFIG_USE_RUST_TOOLCHAIN=y\n' > "$W13/.config"
+cat << EOF > "$MOCK_BIN/make"
+#!/usr/bin/env bash
+for arg in "\$@"; do
+	if [ "\$arg" = "ci-rust-target" ]; then
+		echo "aarch64-unknown-linux-musl"
+		exit 0
+	elif [ "\$arg" = "ci-report-paths" ]; then
+		printf '%s\n%s\n' "$W13/staging_dir/host/bin" "$W13/.ccache"
+		exit 0
+	fi
+done
+if [ -n "\${MOCK_MAKE_LOG:-}" ]; then
+	echo "\$*" >> "\$MOCK_MAKE_LOG"
+fi
+exit 0
+EOF
+chmod +x "$MOCK_BIN/make"
+(
+	cd "$W13"
+	PATH="$MOCK_BIN:$PATH" GITHUB_WORKSPACE="$W13" "$BASH_BIN" "$COLLECT_REPORTS"
+) >/dev/null
+grep -Fq "rustc 1.99.1" "$W13/build-reports/rust-after-build.txt"
+grep -Fq "cargo 1.99.1" "$W13/build-reports/rust-after-build.txt"
+echo "PASS: collect-build-reports.sh generates rust-after-build.txt in core-tree mode."
 
 echo "=== All Rust Toolchain Migration & Kernel Safety Guard Tests Passed! ==="

@@ -17,7 +17,7 @@ REPORT_PATHS=$(make --no-print-directory -s -f - TOPDIR="$PWD" ci-report-paths <
 include $(TOPDIR)/rules.mk
 .PHONY: ci-report-paths
 ci-report-paths:
-	@printf '%s\n' '$(STAGING_DIR)/host/bin' '$(if $(call qstrip,$(CONFIG_CCACHE_DIR)),$(call qstrip,$(CONFIG_CCACHE_DIR)),$(TOPDIR)/.ccache)'
+	@printf '%s\n' '$(if $(CONFIG_USE_RUST_TOOLCHAIN),$(STAGING_DIR_HOST)/bin,$(STAGING_DIR)/host/bin)' '$(if $(call qstrip,$(CONFIG_CCACHE_DIR)),$(call qstrip,$(CONFIG_CCACHE_DIR)),$(TOPDIR)/.ccache)'
 MAKE
 )
 RUST_BIN=${REPORT_PATHS%%$'\n'*}
