@@ -311,18 +311,18 @@ jobs:
                   -e '/^# CONFIG_USE_CORROSION is not set$/d' \
                   .config
                 grep -q "^CONFIG_DEVEL=y" .config || printf 'CONFIG_DEVEL=y\n' >> .config
-                cat << 'EOF_RUST_FALLBACK' >> .config
-CONFIG_RUST_TOOLCHAINOPTS=y
-# CONFIG_RUST_TOOLCHAIN_NONE is not set
-# CONFIG_RUST_TOOLCHAIN_BUILD is not set
-CONFIG_RUST_TOOLCHAIN_PREBUILT=y
-# CONFIG_RUST_TOOLCHAIN_HOST is not set
-# CONFIG_RUST_PREFER_DYNAMIC is not set
-# CONFIG_KERNEL_RUST is not set
-# CONFIG_BUILD_BINDGEN is not set
-# CONFIG_USE_CBINDGEN is not set
-# CONFIG_USE_CORROSION is not set
-EOF_RUST_FALLBACK
+                printf '%s\n' \
+                  'CONFIG_RUST_TOOLCHAINOPTS=y' \
+                  '# CONFIG_RUST_TOOLCHAIN_NONE is not set' \
+                  '# CONFIG_RUST_TOOLCHAIN_BUILD is not set' \
+                  'CONFIG_RUST_TOOLCHAIN_PREBUILT=y' \
+                  '# CONFIG_RUST_TOOLCHAIN_HOST is not set' \
+                  '# CONFIG_RUST_PREFER_DYNAMIC is not set' \
+                  '# CONFIG_KERNEL_RUST is not set' \
+                  '# CONFIG_BUILD_BINDGEN is not set' \
+                  '# CONFIG_USE_CBINDGEN is not set' \
+                  '# CONFIG_USE_CORROSION is not set' \
+                  >> .config
                 make defconfig -j$(nproc)
               fi
             fi

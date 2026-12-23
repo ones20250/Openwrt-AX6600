@@ -612,4 +612,81 @@ grep -Fq "rustc 1.99.1" "$W13/build-reports/rust-after-build.txt"
 grep -Fq "cargo 1.99.1" "$W13/build-reports/rust-after-build.txt"
 echo "PASS: collect-build-reports.sh generates rust-after-build.txt in core-tree mode."
 
+# -----------------------------------------------------------------------------
+# Test 14: Verify workflow YAML block-scalar indentation (prevent startup_failure)
+# -----------------------------------------------------------------------------
+echo "--- Test 14: Verify workflow YAML block-scalar indentation ---"
+check_yaml_blocks() {
+	local yaml_file="$1"
+	awk '
+		{
+			sub(/\r$/, "", $0)
+			if ($0 ~ /^[[:space:]]*$/) next
+			match($0, /^ */)
+			indent = RLENGTH
+			stripped = substr($0, indent + 1)
+
+			if (in_block) {
+				if (indent <= run_indent) {
+					# Comment lines between steps at step/job indentation end the block cleanly
+					if (stripped ~ /^#/) {
+						in_block = 0
+						block_indent = -1
+						next
+					}
+					# Valid YAML key: or list item "- " exits the block scalar
+					if (stripped ~ /^- / || stripped ~ /^[A-Za-z0-9_.-]+:[[:space:]]*($|#|[|>])/ || stripped ~ /^[A-Za-z0-9_.-]+:[[:space:]]/) {
+						in_block = 0
+						block_indent = -1
+					} else {
+						printf("FAIL: %s:%d: line breaks YAML block scalar indentation (indent=%d <= run_indent=%d): %s\n", FILENAME, NR, indent, run_indent, $0) > "/dev/stderr"
+						bad = 1
+						next
+					}
+				} else {
+					if (block_indent < 0) {
+						block_indent = indent
+					} else if (indent < block_indent && stripped !~ /^#/) {
+						printf("FAIL: %s:%d: line indented less than block baseline (%d < %d): %s\n", FILENAME, NR, indent, block_indent, $0) > "/dev/stderr"
+						bad = 1
+					}
+				}
+			}
+
+			if (!in_block) {
+				if (stripped ~ /^run:[[:space:]]*[|>][0-9+-]*([[:space:]]*#.*)?$/) {
+					in_block = 1
+					run_indent = indent
+					block_indent = -1
+				}
+			}
+		}
+		END {
+			if (bad) exit 1
+		}
+	' "$yaml_file"
+}
+
+for wf in "$REPO_ROOT/.github/workflows"/*.yml; do
+	check_yaml_blocks "$wf"
+done
+
+# Negative test: unindented heredoc inside run: | must be caught
+BAD_YAML="$TMP_DIR/bad_workflow.yml"
+cat << 'EOF' > "$BAD_YAML"
+jobs:
+  build:
+    steps:
+      - name: Bad Step
+        run: |
+          cat << 'EOF_BAD' > out.txt
+CONFIG_FOO=y
+EOF_BAD
+EOF
+if check_yaml_blocks "$BAD_YAML" 2>/dev/null; then
+	echo "FAIL: check_yaml_blocks failed to reject unindented heredoc in run: |!" >&2
+	exit 1
+fi
+echo "PASS: All workflow YAML block scalars maintain valid indentation."
+
 echo "=== All Rust Toolchain Migration & Kernel Safety Guard Tests Passed! ==="
