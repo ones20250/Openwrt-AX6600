@@ -227,6 +227,7 @@ jobs:
 
           cd $GITHUB_WORKSPACE/wrt/
           $GITHUB_WORKSPACE/.github/scripts/prepare-i2c-tools.sh
+          $GITHUB_WORKSPACE/.github/scripts/prepare-shadowsocks-rust.sh
 
       - name: Custom Settings
         run: |
