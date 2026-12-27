@@ -686,7 +686,12 @@ jobs:
               find ./build_dir -type f -path '*/usr/bin/apk' -print | sort || true
               exit 1
             fi
-            APK_KEYS_DIR=$(dirname "$APK_PUBLIC_KEY")
+            # apk-tools 3 silently loads no trusted keys when --keys-dir is relative.
+            # Canonicalize both paths so the host apk verifies the keys in this exact rootfs.
+            APK_ROOT="$(realpath "$APK_ROOT")"
+            APK_PUBLIC_KEY="$APK_ROOT/etc/apk/keys/public-key.pem"
+            APK_KEYS_DIR="$(realpath "$(dirname "$APK_PUBLIC_KEY")")"
+            test -s "$APK_PUBLIC_KEY"
             # Ensure the actual firmware trusts the exact public key used for
             # this build's signed APK indexes, not a stale or unrelated key.
             if [[ ! -s ./public-key.pem || ! -s "$APK_KEYS_DIR/public-key.pem" ]]; then
