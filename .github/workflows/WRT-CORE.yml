@@ -504,10 +504,15 @@ jobs:
 
       - name: Download Packages
         if: env.WRT_TEST != 'true'
+        timeout-minutes: 35
+        shell: bash
         run: |
           cd ./wrt/
-
-          make download -j$(nproc)
+          mkdir -p "$GITHUB_WORKSPACE/build-reports"
+          set -o pipefail
+          # Bound stalled upstream downloads and retain verbose URLs/errors for diagnosis.
+          timeout --foreground --signal=TERM --kill-after=60s 30m \
+            make download -j$(nproc) V=s 2>&1 | tee "$GITHUB_WORKSPACE/build-reports/download.log"
 
       - name: Preflight ImmortalWrt Vsean APK mirrors
         if: env.WRT_TEST != 'true'
