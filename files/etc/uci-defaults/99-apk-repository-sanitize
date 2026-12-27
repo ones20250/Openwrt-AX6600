@@ -1,0 +1,23 @@
+#!/bin/sh
+# Remove stale/unsigned third-party APK feeds and feeds for which this build
+# did not publish an index. PassWall itself is preinstalled in PLUS; it does
+# not need the old SourceForge runtime repositories.
+set -eu
+
+for repo_file in /etc/apk/repositories /etc/apk/repositories.d/*.list; do
+	[ -f "$repo_file" ] || continue
+	tmp_file="${repo_file}.ax6600.$$"
+	awk '
+		/sourceforge\.net\/projects\/openwrt-passwall-build/ { next }
+		/\/routing\/packages\.adb([[:space:]]|$)/ { next }
+		/\/telephony\/packages\.adb([[:space:]]|$)/ { next }
+		{ print }
+	' "$repo_file" > "$tmp_file"
+	cat "$tmp_file" > "$repo_file"
+	rm -f "$tmp_file"
+done
+
+# Keep the first-boot cleanup idempotent and leave every trusted signed feed
+# (targets, base, luci, packages, and the firmware-owned PassWall dependency
+# feed when present) untouched.
+exit 0
