@@ -1296,30 +1296,48 @@ jobs:
             else
               echo "APK has no dynamic libubox SONAME dependency (static/other linkage)."
             fi
-            for INDEX in "${APK_INDEXES[@]}"; do
-              echo "Verifying authenticated APK v3 index: $INDEX"
-              "$APK_HOST" --root "$PWD" --keys-dir "$APK_KEYS_DIR" adbdump --format json "$INDEX" >/dev/null
-            done
+            # The release key must be installed by openwrt-keyring. adbdump
+            # only parses an ADB index; it is NOT a signature trust test.
+            IMMORTALWRT_KEY="$APK_ROOT/etc/apk/keys/immortalwrt-25.12.pem"
+            if [[ ! -s "$IMMORTALWRT_KEY" ]]; then
+              echo "::error::Firmware rootfs is missing the official ImmortalWrt 25.12 APK key: $IMMORTALWRT_KEY"
+              find "$APK_ROOT/etc/apk/keys" -maxdepth 1 -type f -printf '%f\n' 2>/dev/null || true
+              exit 1
+            fi
 
-            # Verify the Vsean indexes with the ImmortalWrt APK public keys shipped in this rootfs.
+            # Verify repository signatures using the same apk update operation
+            # that routers execute. Include this build's local indexes and all
+            # five Vsean ImmortalWrt release indexes; do not disable trust checks.
             MIRROR_ROOT="https://mirrors.vsean.net/openwrt/releases/25.12.2"
             MIRROR_TMP="$(mktemp -d)"
             trap 'rm -rf "$MIRROR_TMP"' EXIT
+            VERIFY_REPOS="$MIRROR_TMP/repositories.list"
+            : > "$VERIFY_REPOS"
+            for INDEX in "${APK_INDEXES[@]}"; do
+              echo "Queueing signed project APK index for apk update: $INDEX"
+              printf 'file://%s\n' "$INDEX" >> "$VERIFY_REPOS"
+            done
             for FEED in base luci packages routing telephony; do
               URL="$MIRROR_ROOT/packages/$WRT_ARCH/$FEED/packages.adb"
               INDEX="$MIRROR_TMP/$FEED.adb"
-              echo "Cryptographically verifying ImmortalWrt mirror index: $URL"
+              echo "Downloading ImmortalWrt Vsean APK index: $URL"
               curl --fail --location --retry 5 --retry-all-errors --retry-delay 3 \
                 --connect-timeout 20 --max-time 180 --output "$INDEX" "$URL"
               if [[ "$(stat -c '%s' "$INDEX")" -lt 256 ]]; then
                 echo "::error::ImmortalWrt mirror index is unexpectedly small: $URL"
                 exit 1
               fi
-              "$APK_HOST" --root "$PWD" --keys-dir "$APK_KEYS_DIR" adbdump --format json "$INDEX" >/dev/null
+              printf '%s\n' "$URL" >> "$VERIFY_REPOS"
             done
+
+            mkdir -p "$MIRROR_TMP/cache"
+            echo "Authenticating all project and Vsean indexes with apk update..."
+            "$APK_HOST" --root "$APK_ROOT" --keys-dir "$APK_KEYS_DIR" \
+              --repositories-file "$VERIFY_REPOS" --cache-dir "$MIRROR_TMP/cache" \
+              update --force-refresh
+            echo "All project and five ImmortalWrt Vsean APK indexes passed apk signature verification."
             rm -rf "$MIRROR_TMP"
             trap - EXIT
-            echo "All five ImmortalWrt Vsean APK indexes passed signature verification."
             if find "$FEED_DIR" -type f \( -name '*private*' -o -name 'private-key.pem' \) | grep -q .; then
               echo "::error::Private signing material must never be published."
               exit 1
@@ -1905,30 +1923,48 @@ jobs:
             else
               echo "APK has no dynamic libubox SONAME dependency (static/other linkage)."
             fi
-            for INDEX in "${APK_INDEXES[@]}"; do
-              echo "Verifying authenticated APK v3 index: $INDEX"
-              "$APK_HOST" --root "$PWD" --keys-dir "$APK_KEYS_DIR" adbdump --format json "$INDEX" >/dev/null
-            done
+            # The release key must be installed by openwrt-keyring. adbdump
+            # only parses an ADB index; it is NOT a signature trust test.
+            IMMORTALWRT_KEY="$APK_ROOT/etc/apk/keys/immortalwrt-25.12.pem"
+            if [[ ! -s "$IMMORTALWRT_KEY" ]]; then
+              echo "::error::Firmware rootfs is missing the official ImmortalWrt 25.12 APK key: $IMMORTALWRT_KEY"
+              find "$APK_ROOT/etc/apk/keys" -maxdepth 1 -type f -printf '%f\n' 2>/dev/null || true
+              exit 1
+            fi
 
-            # Verify the Vsean indexes with the ImmortalWrt APK public keys shipped in this rootfs.
+            # Verify repository signatures using the same apk update operation
+            # that routers execute. Include this build's local indexes and all
+            # five Vsean ImmortalWrt release indexes; do not disable trust checks.
             MIRROR_ROOT="https://mirrors.vsean.net/openwrt/releases/25.12.2"
             MIRROR_TMP="$(mktemp -d)"
             trap 'rm -rf "$MIRROR_TMP"' EXIT
+            VERIFY_REPOS="$MIRROR_TMP/repositories.list"
+            : > "$VERIFY_REPOS"
+            for INDEX in "${APK_INDEXES[@]}"; do
+              echo "Queueing signed project APK index for apk update: $INDEX"
+              printf 'file://%s\n' "$INDEX" >> "$VERIFY_REPOS"
+            done
             for FEED in base luci packages routing telephony; do
               URL="$MIRROR_ROOT/packages/$WRT_ARCH/$FEED/packages.adb"
               INDEX="$MIRROR_TMP/$FEED.adb"
-              echo "Cryptographically verifying ImmortalWrt mirror index: $URL"
+              echo "Downloading ImmortalWrt Vsean APK index: $URL"
               curl --fail --location --retry 5 --retry-all-errors --retry-delay 3 \
                 --connect-timeout 20 --max-time 180 --output "$INDEX" "$URL"
               if [[ "$(stat -c '%s' "$INDEX")" -lt 256 ]]; then
                 echo "::error::ImmortalWrt mirror index is unexpectedly small: $URL"
                 exit 1
               fi
-              "$APK_HOST" --root "$PWD" --keys-dir "$APK_KEYS_DIR" adbdump --format json "$INDEX" >/dev/null
+              printf '%s\n' "$URL" >> "$VERIFY_REPOS"
             done
+
+            mkdir -p "$MIRROR_TMP/cache"
+            echo "Authenticating all project and Vsean indexes with apk update..."
+            "$APK_HOST" --root "$APK_ROOT" --keys-dir "$APK_KEYS_DIR" \
+              --repositories-file "$VERIFY_REPOS" --cache-dir "$MIRROR_TMP/cache" \
+              update --force-refresh
+            echo "All project and five ImmortalWrt Vsean APK indexes passed apk signature verification."
             rm -rf "$MIRROR_TMP"
             trap - EXIT
-            echo "All five ImmortalWrt Vsean APK indexes passed signature verification."
             if find "$FEED_DIR" -type f \( -name '*private*' -o -name 'private-key.pem' \) | grep -q .; then
               echo "::error::Private signing material must never be published."
               exit 1
