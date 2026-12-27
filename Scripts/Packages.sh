@@ -103,6 +103,68 @@ if [[ "${WRT_PROFILE^^}" == "PLUS" ]]; then
 	# PassWall 一代 LuCI 插件：每次构建解析上游默认分支最新提交，
 	# 并将解析出的完整 SHA 写入 Packages 版本记录，确保滚动更新可追溯、可复现。
 	UPDATE_PACKAGE "passwall" "Openwrt-Passwall/openwrt-passwall" "latest" "pkg"
+	# APK compares package versions, not Git commit SHAs. Bump release numbers for every
+	# rolling build so unchanged upstream PKG_VERSION cannot leave stale packages upgradeable.
+	local PASSWALL_BUILD_RELEASE="${GITHUB_RUN_NUMBER:-}"
+	if [[ ! "${PASSWALL_BUILD_RELEASE}" =~ ^[1-9][0-9]*$ ]]; then
+		echo "::error::GITHUB_RUN_NUMBER is missing/invalid; cannot version rolling PassWall packages."
+		return 1
+	fi
+	local PASSWALL_MK="./luci-app-passwall/Makefile"
+	if [[ ! -s "$PASSWALL_MK" ]] || ! grep -q '^PKG_VERSION:=' "$PASSWALL_MK" || ! grep -q '^PKG_RELEASE:=' "$PASSWALL_MK"; then
+		echo "::error::PassWall Makefile is missing PKG_VERSION/PKG_RELEASE."
+		return 1
+	fi
+	python3 - "$PASSWALL_MK" "$PASSWALL_BUILD_RELEASE" <<'PY'
+import pathlib, re, sys
+p = pathlib.Path(sys.argv[1])
+release = sys.argv[2]
+lines = p.read_text().splitlines()
+release_hits = [i for i, line in enumerate(lines) if re.match(r'^PKG_RELEASE\\s*:?=', line)]
+po_hits = [i for i, line in enumerate(lines) if re.match(r'^PKG_PO_VERSION\\s*:?=', line)]
+if len(release_hits) != 1 or len(po_hits) != 1:
+    raise SystemExit(f"Expected exactly one PKG_RELEASE and PKG_PO_VERSION in {p}")
+lines[release_hits[0]] = f"PKG_RELEASE:={release}"
+# LuCI's generated translation package uses PKG_PO_VERSION directly; include the
+# same rolling release suffix as luci-app-passwall so language updates are visible to apk.
+lines[po_hits[0]] = "PKG_PO_VERSION:=$(PKG_VERSION)-r$(PKG_RELEASE)"
+p.write_text("\\n".join(lines) + "\\n")
+PY
+	echo "PassWall rolling package release: $PASSWALL_BUILD_RELEASE"
+	echo "PassWall translation version rule: PKG_VERSION-rPKG_RELEASE"
+	# Apply the same monotonic release to every literal-release package in the
+	# PassWall runtime dependency feed. Only numeric PKG_RELEASE assignments are
+	# changed; custom expressions and source versions remain intact.
+	local PASSWALL_DEP_RELEASE_COUNT
+	PASSWALL_DEP_RELEASE_COUNT=$(python3 - "$PASSWALL_BUILD_RELEASE" ../feeds/passwall_packages <<'PY'
+import pathlib, re, sys
+release, root = sys.argv[1], pathlib.Path(sys.argv[2])
+if not root.is_dir():
+    raise SystemExit(f"PassWall dependency feed not found: {root}")
+count = 0
+for p in root.rglob("Makefile"):
+    if ".git" in p.parts:
+        continue
+    lines = p.read_text(errors="replace").splitlines()
+    changed = False
+    for i, line in enumerate(lines):
+        if re.match(r"^PKG_RELEASE\\s*:?=\\s*[0-9]+\\s*$", line):
+            lines[i] = f"PKG_RELEASE:={release}"
+            changed = True
+    if changed:
+        p.write_text("\\n".join(lines) + "\\n")
+        count += 1
+print(count)
+PY
+)
+	echo "PassWall dependency package Makefiles with rolling PKG_RELEASE: $PASSWALL_DEP_RELEASE_COUNT"
+	if [[ ! "$PASSWALL_DEP_RELEASE_COUNT" =~ ^[1-9][0-9]*$ ]]; then
+		echo "::error::No PassWall dependency packages received rolling release numbers."
+		return 1
+	fi
+	if [ -n "$GITHUB_WORKSPACE" ]; then
+		echo "passwall rolling release $PASSWALL_BUILD_RELEASE (app + zh-cn translation + $PASSWALL_DEP_RELEASE_COUNT dependency recipes)" >> "$GITHUB_WORKSPACE/package-versions.txt"
+	fi
 	# 分区扩容与网络唤醒：源码仅 PLUS 版拉取，PURE 纯净版不集成
 	UPDATE_PACKAGE "partexp" "sirpdboy/luci-app-partexp" "ef79d6b8c7f1e4d476be55dabb4c34d5b7f334c5"
 	UPDATE_PACKAGE "viking" "ones20250/packages" "a90d3a6ae36f3bedc26c4397c8211a4afc9d8fc5" "" "luci-app-timewol luci-app-wolplus luci-app-wolultra"
