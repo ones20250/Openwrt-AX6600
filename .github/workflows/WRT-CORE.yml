@@ -178,6 +178,7 @@ jobs:
         run: |
           find ./ -maxdepth 3 -type f -iregex ".*\(txt\|sh\)$" -exec dos2unix {} \; -exec chmod +x {} \;
           bash -n "$GITHUB_WORKSPACE/Scripts/Settings.sh"
+          bash -n "$GITHUB_WORKSPACE/Scripts/Packages.sh"
           bash -n "$GITHUB_WORKSPACE/files/etc/uci-defaults/99-apk-repository-sanitize"
           bash "$GITHUB_WORKSPACE/.github/scripts/test-apk-repository-sanitize.sh"
 
