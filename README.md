@@ -191,6 +191,15 @@ Releases 页面每个版本包含以下文件（PURE 与 PLUS 分开发布，Rel
 - Plus 版配置 `Config/GENERAL_AX6600_PLUS.txt` 追加在通用配置之后，按 kconfig 规则覆盖纯净版关闭的选项（如 Docker 所需内核模块、`dnsmasq-full`）。
 - 编译缓存（ccache / 工具链）与版本无关，PURE 与 PLUS 共享同一份，不额外占用缓存配额。
 
+### 软件包与 PassWall 滚动更新规则
+
+- **每次构建前更新软件源**：执行 `./scripts/feeds update -a`，同步当前配置分支可用的最新软件包元数据；ImmortalWrt 核心源码仍固定在审核通过的稳定 Commit，官方 packages / luci feed 跟随 `openwrt-25.12` 稳定分支最新提交，不混入 master / SNAPSHOT。
+- **PLUS 的 PassWall 主程序滚动更新**：每次构建从 `Openwrt-Passwall/openwrt-passwall` 默认分支解析最新完整 Commit，再拉取编译；不再长期固定旧 Commit。
+- **PassWall 运行依赖同步更新**：每次 PLUS 构建同步 `Openwrt-Passwall/openwrt-passwall-packages` 默认分支最新 feed，覆盖 Xray、sing-box 等依赖包；依赖由 feed 元数据和 Kconfig 在 `make defconfig` 阶段解析，必须随主程序一起检查和构建，不能只更新 LuCI 主程序。
+- **PURE / PLUS 一致执行基础软件包更新**：PURE 不集成 PassWall；PLUS 额外执行 PassWall 主程序和依赖 feed 的滚动更新。两个版本均不得引入 PassWall2。
+- **版本可追溯**：每次构建将实际解析到的 PassWall 主程序 Commit 和依赖 feed Commit 写入 `Packages-*.txt`；Release 对应记录用于核查本次构建所用版本。滚动更新不等于不记录版本，发布产物仍必须可复现。
+- **构建验收**：更新后必须通过 `.config` 依赖解析、PassWall 相关包编译和最终 APK 索引签名验证；依赖缺失、ABI 不兼容或签名错误时禁止发布。
+
 ### 版本与验证建议
 
 - `PURE`：推荐作为日常稳定版，保持当前轻量配置。
