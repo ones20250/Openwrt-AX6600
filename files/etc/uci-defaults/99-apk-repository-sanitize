@@ -4,16 +4,16 @@
 # release mirror for the shared aarch64_cortex-a53 package feeds.
 set -eu
 
-ROOT="\${AX6600_ROOT:-}"
-APK_DIR="\${ROOT}/etc/apk"
-DISTFEEDS="\${APK_DIR}/repositories.d/distfeeds.list"
-ARCH="aarch64_cortex-a53"
-MIRROR_ROOT="https://mirrors.vsean.net/openwrt/releases/25.12.2"
+ROOT=$(printenv AX6600_ROOT 2>/dev/null || true)
+APK_DIR=$ROOT/etc/apk
+DISTFEEDS=$APK_DIR/repositories.d/distfeeds.list
+ARCH=aarch64_cortex-a53
+MIRROR_ROOT=https://mirrors.vsean.net/openwrt/releases/25.12.2
 
 filter_legacy_entries() {
-	file="$1"
+	file=$1
 	[ -f "$file" ] || return 0
-	tmp="\${file}.ax6600.$$"
+	tmp=$file.ax6600.$$
 	while IFS= read -r line || [ -n "$line" ]; do
 		case "$line" in
 			*sourceforge.net/projects/openwrt-passwall-build*|*passwall2*|*/kmods/*)
@@ -29,7 +29,7 @@ filter_legacy_entries() {
 
 rewrite_distfeeds() {
 	[ -f "$DISTFEEDS" ] || return 0
-	tmp="\${DISTFEEDS}.ax6600.$$"
+	tmp=$DISTFEEDS.ax6600.$$
 	while IFS= read -r line || [ -n "$line" ]; do
 		case "$line" in
 			*sourceforge.net/projects/openwrt-passwall-build*|*passwall2*|*/kmods/*)
@@ -38,22 +38,22 @@ rewrite_distfeeds() {
 			''|'#'*)
 				printf '%s\n' "$line"
 				;;
-			*/packages/"$ARCH"/base/packages.adb)
+			*/packages/$ARCH/base/packages.adb)
 				printf '%s\n' "$MIRROR_ROOT/packages/$ARCH/base/packages.adb"
 				;;
-			*/packages/"$ARCH"/luci/packages.adb)
+			*/packages/$ARCH/luci/packages.adb)
 				printf '%s\n' "$MIRROR_ROOT/packages/$ARCH/luci/packages.adb"
 				;;
-			*/packages/"$ARCH"/packages/packages.adb)
+			*/packages/$ARCH/packages/packages.adb)
 				printf '%s\n' "$MIRROR_ROOT/packages/$ARCH/packages/packages.adb"
 				;;
-			*/packages/"$ARCH"/routing/packages.adb)
+			*/packages/$ARCH/routing/packages.adb)
 				printf '%s\n' "$MIRROR_ROOT/packages/$ARCH/routing/packages.adb"
 				;;
-			*/packages/"$ARCH"/telephony/packages.adb)
+			*/packages/$ARCH/telephony/packages.adb)
 				printf '%s\n' "$MIRROR_ROOT/packages/$ARCH/telephony/packages.adb"
 				;;
-			*/packages/"$ARCH"/*/packages.adb)
+			*/packages/$ARCH/*/packages.adb)
 				# Drop build-local feeds that the Vsean ImmortalWrt release does not publish.
 				continue
 				;;
@@ -65,7 +65,7 @@ rewrite_distfeeds() {
 	done < "$DISTFEEDS" > "$tmp"
 
 	for feed in base luci packages routing telephony; do
-		url="$MIRROR_ROOT/packages/$ARCH/$feed/packages.adb"
+		url=$MIRROR_ROOT/packages/$ARCH/$feed/packages.adb
 		grep -Fqx "$url" "$tmp" || printf '%s\n' "$url" >> "$tmp"
 	done
 	mv "$tmp" "$DISTFEEDS"
