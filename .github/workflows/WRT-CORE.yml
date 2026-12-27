@@ -292,24 +292,11 @@ jobs:
             exit 1
           fi
           if ! grep -Fq "$RELEASE_KEY_INSTALL" "$KEYRING_MK"; then
-            python3 - "$KEYRING_MK" "$RELEASE_KEY_INSTALL" <<'PY'
-import pathlib
-import sys
-
-path = pathlib.Path(sys.argv[1])
-install_line = sys.argv[2]
-lines = path.read_text().splitlines()
-matches = [i for i, line in enumerate(lines)
-           if '$(PKG_BUILD_DIR)/apk/immortalwrt-snapshots.pem' in line]
-if len(matches) != 1:
-    raise SystemExit("Expected exactly one ImmortalWrt snapshots APK key install line")
-index = matches[0]
-indent = lines[index][:len(lines[index]) - len(lines[index].lstrip())]
-if not indent.startswith(chr(9)):
-    raise SystemExit("Snapshots key install recipe is not tab-indented; refusing unsafe patch")
-lines.insert(index + 1, indent + install_line)
-path.write_text(chr(10).join(lines) + chr(10))
-PY
+            python3 -c 'import pathlib,sys; p=pathlib.Path(sys.argv[1]); line=sys.argv[2]; lines=p.read_text().splitlines(); hits=[i for i,x in enumerate(lines) if "$(PKG_BUILD_DIR)/apk/immortalwrt-snapshots.pem" in x]; assert len(hits)==1, "Expected exactly one ImmortalWrt snapshots APK key install line"; i=hits[0]; indent=lines[i][:len(lines[i])-len(lines[i].lstrip())]; assert indent.startswith(chr(9)), "Snapshots key install recipe is not tab-indented"; lines.insert(i+1,indent+line); p.write_text(chr(10).join(lines)+chr(10))' "$KEYRING_MK" "$RELEASE_KEY_INSTALL"
+          fi
+          if ! grep -Fq "$RELEASE_KEY_INSTALL" "$KEYRING_MK"; then
+            echo "::error::Failed to add ImmortalWrt 25.12 release key to firmware keyring."
+            exit 1
           fi
           if ! grep -Fq "$RELEASE_KEY_INSTALL" "$KEYRING_MK"; then
             echo "::error::Failed to add ImmortalWrt 25.12 release key to firmware keyring."
