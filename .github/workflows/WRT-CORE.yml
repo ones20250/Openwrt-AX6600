@@ -264,8 +264,23 @@ jobs:
           cd ./wrt/package/
 
           : > "$GITHUB_WORKSPACE/package-versions.txt"
+
+          # Record the exact stable package/LuCI feed snapshots used by both profiles.
+          for FEED in packages luci; do
+            if [[ ! -d "../feeds/$FEED/.git" ]]; then
+              echo "::error::Required updated feed is missing: $FEED"
+              exit 1
+            fi
+            FEED_SHA=$(git -C "../feeds/$FEED" rev-parse HEAD)
+            echo "feed/$FEED $(git -C "../feeds/$FEED" remote get-url origin) $FEED_SHA" >> "$GITHUB_WORKSPACE/package-versions.txt"
+          done
+
           $GITHUB_WORKSPACE/Scripts/Packages.sh
-          if [[ "$WRT_PROFILE" == "PLUS" && -e ../feeds/passwall_packages/.git ]]; then
+          if [[ "$WRT_PROFILE" == "PLUS" ]]; then
+            if [[ ! -d ../feeds/passwall_packages/.git ]]; then
+              echo "::error::PLUS requires the rolling PassWall runtime dependency feed."
+              exit 1
+            fi
             echo "passwall_packages(feed) Openwrt-Passwall/openwrt-passwall-packages $(git -C ../feeds/passwall_packages rev-parse HEAD)" >> "$GITHUB_WORKSPACE/package-versions.txt"
           fi
           if [ -s "$GITHUB_WORKSPACE/package-versions.txt" ]; then
