@@ -30,7 +30,7 @@ jobs:
             gh run list --repo "$GITHUB_REPOSITORY" --workflow QCA-ALL.yml --branch main --status "$STATUS" --json databaseId,headSha,headBranch --limit 100 > "$RUNNER_TEMP/qca-runs.json"
             while IFS= read -r RUN_ID; do
               [ -n "$RUN_ID" ] || continue
-              echo "Canceling stale QCA-ALL run $RUN_ID (not built from $GITHUB_SHA)"
+              echo "Canceling older stale QCA-ALL run $RUN_ID (not built from $GITHUB_SHA)"
               gh run cancel "$RUN_ID" --repo "$GITHUB_REPOSITORY" || true
-            done < <(jq -r --arg current "$GITHUB_SHA" '.[] | select(.headBranch == "main" and .headSha != $current) | .databaseId' "$RUNNER_TEMP/qca-runs.json")
+            done < <(jq -r --arg current "$GITHUB_SHA" --argjson current_run "$GITHUB_RUN_ID" '.[] | select(.headBranch == "main" and .headSha != $current and .databaseId < $current_run) | .databaseId' "$RUNNER_TEMP/qca-runs.json")
           done
