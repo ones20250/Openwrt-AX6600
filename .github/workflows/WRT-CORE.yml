@@ -852,6 +852,16 @@ jobs:
                 fi
                 echo "[PASS] Signed runtime repository offers $PKG $EXPECTED_VERSION."
               done
+              # The just-built firmware and its own signed repository must agree:
+              # these two packages must not remain in apk's upgradeable list.
+              UPGRADEABLE_PASSWALL=$("$APK_HOST" --root "$APK_ROOT" --keys-dir "$APK_KEYS_DIR" \
+                --repositories-file "$VERIFY_REPOS" list -u | grep -E '^(luci-app-passwall|luci-i18n-passwall-zh-cn)-' || true)
+              if [[ -n "$UPGRADEABLE_PASSWALL" ]]; then
+                echo "::error::PassWall packages are still marked upgradeable in the fresh firmware rootfs:"
+                echo "$UPGRADEABLE_PASSWALL"
+                exit 1
+              fi
+              echo "[PASS] PassWall app and zh-cn translation are absent from the fresh firmware upgrade list."
             fi
             rm -rf "$MIRROR_TMP"
             trap - EXIT
