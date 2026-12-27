@@ -29,14 +29,24 @@ UPDATE_PACKAGE() {
 		fi
 	done
 
-	# 克隆 GitHub 仓库
+	# Resolve the latest upstream default-branch commit when "latest" is requested.
+	# The resolved SHA is recorded below so every released build remains reproducible.
+	local PKG_REPO_URL="https://github.com/$PKG_REPO.git"
+	if [[ "$PKG_COMMIT_PIN" == "latest" ]]; then
+		PKG_COMMIT_PIN=$(git ls-remote "$PKG_REPO_URL" HEAD | awk 'NR==1 {print $1}')
+		if [[ ! "$PKG_COMMIT_PIN" =~ ^[0-9a-f]{40}$ ]]; then
+			echo "::error::Could not resolve latest default-branch commit for $PKG_REPO" >&2
+			return 1
+		fi
+		echo "Resolved latest $PKG_REPO default branch: $PKG_COMMIT_PIN"
+	fi
 	if [[ ! "$PKG_COMMIT_PIN" =~ ^[0-9a-f]{40}$ ]]; then
 		echo "::error::Unpinned or invalid commit for $PKG_REPO: $PKG_COMMIT_PIN" >&2
 		return 1
 	fi
 	mkdir -p "$REPO_NAME"
 	git -C "$REPO_NAME" init -q
-	git -C "$REPO_NAME" remote add origin "https://github.com/$PKG_REPO.git"
+	git -C "$REPO_NAME" remote add origin "$PKG_REPO_URL"
 	git -C "$REPO_NAME" fetch --depth=1 origin "$PKG_COMMIT_PIN"
 	git -C "$REPO_NAME" checkout --detach FETCH_HEAD
 	local ACTUAL_COMMIT
@@ -90,8 +100,9 @@ UPDATE_PACKAGE() {
 #UPDATE_PACKAGE "momo" "nikkinikki-org/OpenWrt-momo" "main"
 #UPDATE_PACKAGE "nikki" "nikkinikki-org/OpenWrt-nikki" "main"
 if [[ "${WRT_PROFILE^^}" == "PLUS" ]]; then
-	# PassWall 一代 LuCI 插件（固定到已审查的上游提交，避免跟随浮动分支）。
-	UPDATE_PACKAGE "passwall" "Openwrt-Passwall/openwrt-passwall" "afa01c9b471c7f65e6057002954c2475e3515874" "pkg"
+	# PassWall 一代 LuCI 插件：每次构建解析上游默认分支最新提交，
+	# 并将解析出的完整 SHA 写入 Packages 版本记录，确保滚动更新可追溯、可复现。
+	UPDATE_PACKAGE "passwall" "Openwrt-Passwall/openwrt-passwall" "latest" "pkg"
 	# 分区扩容与网络唤醒：源码仅 PLUS 版拉取，PURE 纯净版不集成
 	UPDATE_PACKAGE "partexp" "sirpdboy/luci-app-partexp" "ef79d6b8c7f1e4d476be55dabb4c34d5b7f334c5"
 	UPDATE_PACKAGE "viking" "ones20250/packages" "a90d3a6ae36f3bedc26c4397c8211a4afc9d8fc5" "" "luci-app-timewol luci-app-wolplus luci-app-wolultra"
