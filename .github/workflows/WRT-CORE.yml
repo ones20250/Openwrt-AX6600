@@ -177,6 +177,8 @@ jobs:
         run: |
           find ./ -maxdepth 3 -type f -iregex ".*\(txt\|sh\)$" -exec dos2unix {} \; -exec chmod +x {} \;
           bash -n "$GITHUB_WORKSPACE/Scripts/Settings.sh"
+          bash -n "$GITHUB_WORKSPACE/files/etc/uci-defaults/99-apk-repository-sanitize"
+          bash "$GITHUB_WORKSPACE/.github/scripts/test-apk-repository-sanitize.sh"
 
       # Cache lifecycle adapted from VIKINGYFY/OpenWRT-CI (MIT, Copyright 2026 VIKINGYFY).
       - name: Initialize Cache Values
@@ -235,7 +237,7 @@ jobs:
         run: |
           cd ./wrt/
 
-          # Pin both core package feeds to the same OpenWrt 25.12 generation.
+          # Pin both core package feeds to the same ImmortalWrt 25.12 generation.
           # The packages feed provides owut/attendedsysupgrade-common; the LuCI
           # feed provides luci-app-attendedsysupgrade. Never mix their master branches
           # into this stable firmware build.
@@ -507,6 +509,28 @@ jobs:
 
           make download -j$(nproc)
 
+      - name: Preflight ImmortalWrt Vsean APK mirrors
+        if: env.WRT_TEST != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          MIRROR_ROOT="https://mirrors.vsean.net/openwrt/releases/25.12.2"
+          ARCH="aarch64_cortex-a53"
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          for FEED in base luci packages routing telephony; do
+            URL="$MIRROR_ROOT/packages/$ARCH/$FEED/packages.adb"
+            OUT="$TMP_DIR/$FEED.adb"
+            echo "Checking ImmortalWrt APK mirror: $URL"
+            curl --fail --location --retry 5 --retry-all-errors --retry-delay 3 \
+              --connect-timeout 20 --max-time 180 --output "$OUT" "$URL"
+            SIZE="$(stat -c '%s' "$OUT")"
+            if [[ "$SIZE" -lt 256 ]]; then
+              echo "::error::ImmortalWrt mirror index is unexpectedly small ($SIZE bytes): $URL"
+              exit 1
+            fi
+          done
+
       - name: Compile Firmware
         if: env.WRT_TEST != 'true'
         run: |
@@ -648,6 +672,26 @@ jobs:
               echo "Verifying authenticated APK v3 index: $INDEX"
               "$APK_HOST" --root "$PWD" --keys-dir "$APK_KEYS_DIR" adbdump --format json "$INDEX" >/dev/null
             done
+
+            # Verify the Vsean indexes with the ImmortalWrt APK public keys shipped in this rootfs.
+            MIRROR_ROOT="https://mirrors.vsean.net/openwrt/releases/25.12.2"
+            MIRROR_TMP="$(mktemp -d)"
+            trap 'rm -rf "$MIRROR_TMP"' EXIT
+            for FEED in base luci packages routing telephony; do
+              URL="$MIRROR_ROOT/packages/$WRT_ARCH/$FEED/packages.adb"
+              INDEX="$MIRROR_TMP/$FEED.adb"
+              echo "Cryptographically verifying ImmortalWrt mirror index: $URL"
+              curl --fail --location --retry 5 --retry-all-errors --retry-delay 3 \
+                --connect-timeout 20 --max-time 180 --output "$INDEX" "$URL"
+              if [[ "$(stat -c '%s' "$INDEX")" -lt 256 ]]; then
+                echo "::error::ImmortalWrt mirror index is unexpectedly small: $URL"
+                exit 1
+              fi
+              "$APK_HOST" --root "$PWD" --keys-dir "$APK_KEYS_DIR" adbdump --format json "$INDEX" >/dev/null
+            done
+            rm -rf "$MIRROR_TMP"
+            trap - EXIT
+            echo "All five ImmortalWrt Vsean APK indexes passed signature verification."
             if find "$FEED_DIR" -type f \( -name '*private*' -o -name 'private-key.pem' \) | grep -q .; then
               echo "::error::Private signing material must never be published."
               exit 1
