@@ -14,6 +14,14 @@ SYS_PREFIX="${SIM_ROOT:-}"
 ROOT="${AX6600_ROOT:-$SYS_PREFIX}"
 APK_DIR="$ROOT/etc/apk"
 DISTFEEDS="$APK_DIR/repositories.d/distfeeds.list"
+
+# Vsean's ImmortalWrt 25.12.2 indexes are signed by the official
+# ImmortalWrt release key installed by openwrt-keyring.
+IMMORTALWRT_KEY="$APK_DIR/keys/immortalwrt-25.12.pem"
+if [ ! -s "$IMMORTALWRT_KEY" ]; then
+	echo "ERROR: official ImmortalWrt 25.12 APK trust key is missing: $IMMORTALWRT_KEY" >&2
+	exit 1
+fi
 ARCH=aarch64_cortex-a53
 MIRROR_ROOT=https://mirrors.vsean.net/openwrt/releases/25.12.2
 TARGET_FEED=""

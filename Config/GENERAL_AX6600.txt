@@ -9,6 +9,8 @@ CONFIG_VERSION_NUMBER="25.12.2"
 CONFIG_SIGNED_PACKAGES=y
 CONFIG_SIGN_EACH_PACKAGE=y
 CONFIG_PER_FEED_REPO=y
+# Trust the official ImmortalWrt 25.12 release APK index-signing key.
+CONFIG_PACKAGE_openwrt-keyring=y
 
 # LuCI 默认主题：Argon（上游包自带首次启动默认主题初始化）
 CONFIG_PACKAGE_luci-theme-argon=y
