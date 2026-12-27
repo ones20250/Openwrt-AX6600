@@ -4,7 +4,9 @@ set -euo pipefail
 SCRIPT="$GITHUB_WORKSPACE/files/etc/uci-defaults/99-apk-repository-sanitize"
 ROOT="$(mktemp -d)"
 trap 'rm -rf "$ROOT"' EXIT
-mkdir -p "$ROOT/etc/apk/repositories.d"
+mkdir -p "$ROOT/etc/apk/repositories.d" "$ROOT/etc/apk/keys"
+# Test fixture only; production firmware receives the real key from openwrt-keyring.
+printf '%s\n' 'test fixture - not a production signing key' > "$ROOT/etc/apk/keys/immortalwrt-25.12.pem"
 
 cat > "$ROOT/etc/apk/repositories.d/distfeeds.list" <<'EOF'
 https://raw.githubusercontent.com/zsl8002/Openwrt-AX6600/apk-plus/example/targets/qualcommax/ipq60xx/packages/packages.adb
