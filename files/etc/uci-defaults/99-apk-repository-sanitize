@@ -28,7 +28,7 @@ for file in "$APK_DIR/repositories" "$APK_DIR"/repositories.d/*.list; do
 	[ -f "$file" ] || continue
 	while IFS= read -r line || [ -n "$line" ]; do
 		case "$line" in
-			https://raw.githubusercontent.com/zsl8002/Openwrt-AX6600/apk-*/\*/targets/qualcommax/ipq60xx/packages/packages.adb)
+			https://raw.githubusercontent.com/zsl8002/Openwrt-AX6600/apk-*/*/targets/qualcommax/ipq60xx/packages/packages.adb)
 				TARGET_FEED=$line
 				;;
 		esac
