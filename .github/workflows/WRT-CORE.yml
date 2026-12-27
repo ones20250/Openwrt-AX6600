@@ -677,14 +677,21 @@ jobs:
             else
               echo "APK has no dynamic libubox SONAME dependency (static/other linkage)."
             fi
-            # The release key must be installed by openwrt-keyring. adbdump
-            # only parses an ADB index; it is NOT a signature trust test.
-            IMMORTALWRT_KEY="$APK_ROOT/etc/apk/keys/immortalwrt-25.12.pem"
-            if [[ ! -s "$IMMORTALWRT_KEY" ]]; then
-              echo "::error::Firmware rootfs is missing the official ImmortalWrt 25.12 APK key: $IMMORTALWRT_KEY"
-              find "$APK_ROOT/etc/apk/keys" -maxdepth 1 -type f -printf '%f\n' 2>/dev/null || true
+            # ImmortalWrt's keyring may ship a release or snapshots key name.
+            # Do not hard-code an OpenWrt-style filename: the definitive trust
+            # test below is apk update against the actual signed 25.12 indexes.
+            # Require at least one non-empty ImmortalWrt key in this firmware
+            # rootfs; apk itself must then authenticate every configured index.
+            mapfile -t IMMORTALWRT_KEYS < <(
+              find "$APK_KEYS_DIR" -maxdepth 1 -type f \
+                -name 'immortalwrt-*.pem' -size +0c -print | sort
+            )
+            if (( ${#IMMORTALWRT_KEYS[@]} == 0 )); then
+              echo "::error::Firmware rootfs has no non-empty ImmortalWrt APK trust key."
+              find "$APK_KEYS_DIR" -maxdepth 1 -type f -printf '%f\n' 2>/dev/null || true
               exit 1
             fi
+            printf 'ImmortalWrt APK trust key candidates: %s\n' "${IMMORTALWRT_KEYS[*]}"
 
             # Verify repository signatures using the same apk update operation
             # that routers execute. Include this build's local indexes and all
