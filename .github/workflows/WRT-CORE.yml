@@ -298,15 +298,6 @@ jobs:
             echo "::error::Failed to add ImmortalWrt 25.12 release key to firmware keyring."
             exit 1
           fi
-          if ! grep -Fq "$RELEASE_KEY_INSTALL" "$KEYRING_MK"; then
-            echo "::error::Failed to add ImmortalWrt 25.12 release key to firmware keyring."
-            exit 1
-          fi
-          if ! grep -Fq "$RELEASE_KEY_INSTALL" "$KEYRING_MK"; then
-            echo "::error::Failed to add ImmortalWrt 25.12 release key to firmware keyring."
-            exit 1
-          fi
-          if ! grep -q 
 
           if [[ "${WRT_CONFIG,,}" == *"test"* ]]; then
             cat $GITHUB_WORKSPACE/Config/$WRT_CONFIG.txt >> .config
