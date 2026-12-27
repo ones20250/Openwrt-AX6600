@@ -197,7 +197,7 @@ Releases 页面每个版本包含以下文件（PURE 与 PLUS 分开发布，Rel
 - **PLUS 的 PassWall 主程序滚动更新**：每次构建从 `Openwrt-Passwall/openwrt-passwall` 默认分支解析最新完整 Commit，再拉取编译；不再长期固定旧 Commit。
 - **PassWall 运行依赖同步更新**：每次 PLUS 构建同步 `Openwrt-Passwall/openwrt-passwall-packages` 默认分支最新 feed，覆盖 Xray、sing-box 等依赖包；依赖由 feed 元数据和 Kconfig 在 `make defconfig` 阶段解析，必须随主程序一起检查和构建，不能只更新 LuCI 主程序。
 - **PURE / PLUS 一致执行基础软件包更新**：PURE 不集成 PassWall；PLUS 额外执行 PassWall 主程序和依赖 feed 的滚动更新。两个版本均不得引入 PassWall2。
-- **版本可追溯**：每次构建将实际解析到的 PassWall 主程序 Commit 和依赖 feed Commit 写入 `Packages-*.txt`；Release 对应记录用于核查本次构建所用版本。滚动更新不等于不记录版本，发布产物仍必须可复现。
+- **版本可追溯**：每次构建将官方 `packages` / `luci` 稳定 feed、PassWall 主程序 Commit 和 PassWall 依赖 feed Commit 全部写入 `Packages-*.txt`；PURE / PLUS 都记录基础 feed，PLUS 额外记录 PassWall 组件与依赖。Release 对应记录用于核查本次构建所用版本。滚动更新不等于不记录版本，发布产物仍必须可复现。
 - **构建验收**：更新后必须通过 `.config` 依赖解析、PassWall 相关包编译和最终 APK 索引签名验证；依赖缺失、ABI 不兼容或签名错误时禁止发布。
 
 ### 版本与验证建议
