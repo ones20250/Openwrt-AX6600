@@ -162,10 +162,11 @@ jobs:
             sed -i '/.cn\//d; /tencent/d; /aliyun/d' "$PROJECT_MIRRORS_FILE"
           fi
 
-          # Plus 版补充 PassWall 依赖包 feed（xray/sing-box 等）。
-          # LuCI 插件本体由 Packages.sh 克隆到 package/，这里不再加 LuCI feed，避免同名包双重定义。
+          # PLUS 每次构建滚动跟进 PassWall 依赖 feed 默认分支最新提交（xray/sing-box 等）。
+          # 实际解析到的完整 commit 会在 Custom Packages 阶段写入 Packages 版本记录；
+          # LuCI 插件本体由 Packages.sh 单独拉取，避免同名包双重定义。
           if [[ "$WRT_PROFILE" == "PLUS" ]]; then
-            echo "src-git passwall_packages https://github.com/Openwrt-Passwall/openwrt-passwall-packages^efc4093be1477b66b95a33ca00e7a9d819ebc8fb" >> feeds.conf.default
+            echo "src-git passwall_packages https://github.com/Openwrt-Passwall/openwrt-passwall-packages" >> feeds.conf.default
           fi
 
       - name: Fix QCA8081 Port Clocks
