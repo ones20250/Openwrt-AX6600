@@ -8,6 +8,8 @@ on:
       - '.github/workflows/**'
       - 'Scripts/Settings.sh'
       - 'Config/**'
+      - 'files/**'
+      - '.github/scripts/**'
 
 permissions:
   actions: write
