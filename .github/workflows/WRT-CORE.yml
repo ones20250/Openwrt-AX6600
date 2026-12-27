@@ -283,6 +283,22 @@ jobs:
         run: |
           cd ./wrt/
 
+          # Install the pinned ImmortalWrt 25.12 stable repository trust key.
+          # The upstream package recipe currently installs snapshots keys only.
+          KEYRING_MK="package/system/openwrt-keyring/Makefile"
+          RELEASE_KEY_INSTALL='$(INSTALL_DATA) $(PKG_BUILD_DIR)/apk/immortalwrt-25.12.pem $(1)/etc/apk/keys/'
+          if [[ -f "$KEYRING_MK" ]] && ! grep -Fq "$RELEASE_KEY_INSTALL" "$KEYRING_MK"; then
+            grep -Fq '$(PKG_BUILD_DIR)/apk/immortalwrt-snapshots.pem' "$KEYRING_MK" || {
+              echo "::error::Pinned ImmortalWrt keyring recipe changed; cannot safely add the 25.12 release key."
+              exit 1
+            }
+            sed -i "/immortalwrt-snapshots\\.pem/a\\    $RELEASE_KEY_INSTALL" "$KEYRING_MK"
+          fi
+          if [[ -f "$KEYRING_MK" ]] && ! grep -Fq "$RELEASE_KEY_INSTALL" "$KEYRING_MK"; then
+            echo "::error::Failed to add ImmortalWrt 25.12 release key to firmware keyring."
+            exit 1
+          fi
+
           if [[ "${WRT_CONFIG,,}" == *"test"* ]]; then
             cat $GITHUB_WORKSPACE/Config/$WRT_CONFIG.txt >> .config
           else
@@ -351,6 +367,20 @@ jobs:
           fi
 
           make clean -j$(nproc)
+
+          # Create a matching per-build ECDSA P-256 APK repository signing pair.
+          # base-files embeds public-key.pem in /etc/apk/keys; package/Makefile
+          # signs this build's packages.adb indexes with private-key.pem.
+          rm -f private-key.pem public-key.pem
+          openssl ecparam -name prime256v1 -genkey -noout -out private-key.pem
+          openssl pkey -in private-key.pem -pubout -out public-key.pem
+          chmod 0600 private-key.pem
+          chmod 0644 public-key.pem
+          openssl pkey -pubin -in public-key.pem -outform DER -out "$RUNNER_TEMP/apk-build-public.der"
+          openssl pkey -in private-key.pem -pubout -outform DER -out "$RUNNER_TEMP/apk-build-derived-public.der"
+          cmp "$RUNNER_TEMP/apk-build-public.der" "$RUNNER_TEMP/apk-build-derived-public.der"
+          echo "Generated and matched this build's APK repository signing key pair."
+
           # Force both patched modem modules to rebuild; restored build caches must not
           # let an old .built stamp bypass the compatibility patches.
           make package/feeds/packages/fibocom-qmi-wwan/clean package/feeds/packages/quectel-qmi-wwan/clean
@@ -657,6 +687,19 @@ jobs:
               exit 1
             fi
             APK_KEYS_DIR=$(dirname "$APK_PUBLIC_KEY")
+            # Ensure the actual firmware trusts the exact public key used for
+            # this build's signed APK indexes, not a stale or unrelated key.
+            if [[ ! -s ./public-key.pem || ! -s "$APK_KEYS_DIR/public-key.pem" ]]; then
+              echo "::error::Build or firmware APK public key is missing."
+              find "$APK_KEYS_DIR" -maxdepth 1 -type f -printf '%f\\n' 2>/dev/null || true
+              exit 1
+            fi
+            if ! cmp -s ./public-key.pem "$APK_KEYS_DIR/public-key.pem"; then
+              echo "::error::Firmware APK public key differs from this build's signing key."
+              sha256sum ./public-key.pem "$APK_KEYS_DIR/public-key.pem"
+              exit 1
+            fi
+            echo "Firmware APK public key matches this build's signing key."
             # Guard against a mixed APK/libubox rootfs. The executable shipped
             # in the image must resolve every libubox SONAME it requests.
             APK_BINARY="$APK_ROOT/usr/bin/apk"
@@ -692,6 +735,11 @@ jobs:
               exit 1
             fi
             printf 'ImmortalWrt APK trust key candidates: %s\n' "${IMMORTALWRT_KEYS[*]}"
+            if [[ ! -s "$APK_KEYS_DIR/immortalwrt-25.12.pem" ]]; then
+              echo "::error::Firmware is missing the ImmortalWrt 25.12 release key required by the pinned 25.12.2 mirror."
+              find "$APK_KEYS_DIR" -maxdepth 1 -type f -printf '%f\\n' | sort
+              exit 1
+            fi
 
             # Verify repository signatures using the same apk update operation
             # that routers execute. Include this build's local indexes and all
