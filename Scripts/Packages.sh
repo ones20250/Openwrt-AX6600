@@ -120,15 +120,15 @@ import pathlib, re, sys
 p = pathlib.Path(sys.argv[1])
 release = sys.argv[2]
 lines = p.read_text().splitlines()
-release_hits = [i for i, line in enumerate(lines) if re.match(r'^PKG_RELEASE\\s*:?=', line)]
-po_hits = [i for i, line in enumerate(lines) if re.match(r'^PKG_PO_VERSION\\s*:?=', line)]
+release_hits = [i for i, line in enumerate(lines) if re.match(r'^PKG_RELEASE\s*:?=', line)]
+po_hits = [i for i, line in enumerate(lines) if re.match(r'^PKG_PO_VERSION\s*:?=', line)]
 if len(release_hits) != 1 or len(po_hits) != 1:
     raise SystemExit(f"Expected exactly one PKG_RELEASE and PKG_PO_VERSION in {p}")
 lines[release_hits[0]] = f"PKG_RELEASE:={release}"
 # LuCI's generated translation package uses PKG_PO_VERSION directly; include the
 # same rolling release suffix as luci-app-passwall so language updates are visible to apk.
 lines[po_hits[0]] = "PKG_PO_VERSION:=$(PKG_VERSION)-r$(PKG_RELEASE)"
-p.write_text("\\n".join(lines) + "\\n")
+p.write_text("\n".join(lines) + "\n")
 PY
 	echo "PassWall rolling package release: $PASSWALL_BUILD_RELEASE"
 	echo "PassWall translation version rule: PKG_VERSION-rPKG_RELEASE"
@@ -148,11 +148,11 @@ for p in root.rglob("Makefile"):
     lines = p.read_text(errors="replace").splitlines()
     changed = False
     for i, line in enumerate(lines):
-        if re.match(r"^PKG_RELEASE\\s*:?=\\s*[0-9]+\\s*$", line):
+        if re.match(r"^PKG_RELEASE\s*:?=\s*[0-9]+\s*$", line):
             lines[i] = f"PKG_RELEASE:={release}"
             changed = True
     if changed:
-        p.write_text("\\n".join(lines) + "\\n")
+        p.write_text("\n".join(lines) + "\n")
         count += 1
 print(count)
 PY
