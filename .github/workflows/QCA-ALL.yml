@@ -14,6 +14,7 @@ on:
       - '.github/workflows/WRT-CORE.yml'
       - 'Config/**'
       - 'Scripts/**'
+      - 'files/**'
       - '.github/scripts/**'
       - '.github/patches/**'
   #自动编译：当Auto-Clean运行完成后
