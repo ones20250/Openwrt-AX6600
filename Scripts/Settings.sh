@@ -112,6 +112,17 @@ fi
 WIFI_DEFAULTS_DIR="./package/base-files/files/etc/uci-defaults"
 mkdir -p "$WIFI_DEFAULTS_DIR"
 
+# Install the APK repository sanitizer into the actual base-files rootfs.
+# The repository-level files/ overlay is not automatically copied into base-files.
+APK_REPOSITORY_SANITIZER_SOURCE="$GITHUB_WORKSPACE/files/etc/uci-defaults/99-apk-repository-sanitize"
+APK_REPOSITORY_SANITIZER_TARGET="$WIFI_DEFAULTS_DIR/96-apk-repository-sanitize"
+if [ ! -s "$APK_REPOSITORY_SANITIZER_SOURCE" ]; then
+	echo "::error::APK repository sanitizer source is missing: $APK_REPOSITORY_SANITIZER_SOURCE"
+	exit 1
+fi
+install -m 0755 "$APK_REPOSITORY_SANITIZER_SOURCE" "$APK_REPOSITORY_SANITIZER_TARGET"
+sh -n "$APK_REPOSITORY_SANITIZER_TARGET"
+
 DEFAULT_WIFI_SCRIPT="$WIFI_DEFAULTS_DIR/99-default-wifi"
 cat << 'EOF_WIFI_HEAD' > "$DEFAULT_WIFI_SCRIPT"
 #!/bin/sh

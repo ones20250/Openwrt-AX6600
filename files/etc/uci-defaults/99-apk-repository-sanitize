@@ -1,90 +1,81 @@
 #!/bin/sh
 # First-boot APK repository normalization for ImmortalWrt 25.12.2 on AX6600.
-# Keep this build's target-specific packages feed; use the matching ImmortalWrt
-# release mirror for the shared aarch64_cortex-a53 package feeds.
+# Keep this firmware's signed target feed and use only ImmortalWrt's Vsean
+# release feeds for shared aarch64_cortex-a53 packages.
 set -eu
 
-ROOT=$(printenv AX6600_ROOT 2>/dev/null || true)
-APK_DIR=$ROOT/etc/apk
-DISTFEEDS=$APK_DIR/repositories.d/distfeeds.list
+# uci-defaults runs once while constructing the image. Return non-zero there
+# so base-files retains this script for execution on the router's first boot.
+if [ -n "${IPKG_INSTROOT:-}" ]; then
+	exit 1
+fi
+
+SYS_PREFIX="${SIM_ROOT:-}"
+ROOT="${AX6600_ROOT:-$SYS_PREFIX}"
+APK_DIR="$ROOT/etc/apk"
+DISTFEEDS="$APK_DIR/repositories.d/distfeeds.list"
 ARCH=aarch64_cortex-a53
 MIRROR_ROOT=https://mirrors.vsean.net/openwrt/releases/25.12.2
+TARGET_FEED=""
 
-filter_legacy_entries() {
-	file=$1
-	[ -f "$file" ] || return 0
-	tmp=$file.ax6600.$$
-	while IFS= read -r line || [ -n "$line" ]; do
-		case "$line" in
-			*sourceforge.net/projects/openwrt-passwall-build*|*passwall2*|*/kmods/*)
-				continue
-				;;
-			*)
-				printf '%s\n' "$line"
-				;;
-		esac
-	done < "$file" > "$tmp"
-	mv "$tmp" "$file"
+[ -d "$APK_DIR/repositories.d" ] || {
+	echo "ERROR: APK repositories.d directory is missing: $APK_DIR/repositories.d" >&2
+	exit 1
 }
 
-rewrite_distfeeds() {
-	[ -f "$DISTFEEDS" ] || return 0
-	tmp=$DISTFEEDS.ax6600.$$
+# Find only this firmware build's own signed qualcommax/ipq60xx target index.
+for file in "$APK_DIR/repositories" "$APK_DIR"/repositories.d/*.list; do
+	[ -f "$file" ] || continue
 	while IFS= read -r line || [ -n "$line" ]; do
 		case "$line" in
-			*sourceforge.net/projects/openwrt-passwall-build*|*passwall2*|*/kmods/*)
-				continue
-				;;
-			''|'#'*)
-				printf '%s\n' "$line"
-				;;
-			*/packages/$ARCH/base/packages.adb)
-				printf '%s\n' "$MIRROR_ROOT/packages/$ARCH/base/packages.adb"
-				;;
-			*/packages/$ARCH/luci/packages.adb)
-				printf '%s\n' "$MIRROR_ROOT/packages/$ARCH/luci/packages.adb"
-				;;
-			*/packages/$ARCH/packages/packages.adb)
-				printf '%s\n' "$MIRROR_ROOT/packages/$ARCH/packages/packages.adb"
-				;;
-			*/packages/$ARCH/routing/packages.adb)
-				printf '%s\n' "$MIRROR_ROOT/packages/$ARCH/routing/packages.adb"
-				;;
-			*/packages/$ARCH/telephony/packages.adb)
-				printf '%s\n' "$MIRROR_ROOT/packages/$ARCH/telephony/packages.adb"
-				;;
-			*/packages/$ARCH/*/packages.adb)
-				# Drop build-local feeds that the Vsean ImmortalWrt release does not publish.
-				continue
-				;;
-			*)
-				# Preserve this exact firmware build's qualcommax/ipq60xx target feed.
-				printf '%s\n' "$line"
+			https://raw.githubusercontent.com/zsl8002/Openwrt-AX6600/apk-*/\*/targets/qualcommax/ipq60xx/packages/packages.adb)
+				TARGET_FEED=$line
 				;;
 		esac
-	done < "$DISTFEEDS" > "$tmp"
-
-	for feed in base luci packages routing telephony; do
-		url=$MIRROR_ROOT/packages/$ARCH/$feed/packages.adb
-		grep -Fqx "$url" "$tmp" || printf '%s\n' "$url" >> "$tmp"
-	done
-	mv "$tmp" "$DISTFEEDS"
-}
-
-rewrite_distfeeds
-filter_legacy_entries "$APK_DIR/repositories"
-for repo_file in "$APK_DIR"/repositories.d/*.list; do
-	[ -f "$repo_file" ] || continue
-	case "$repo_file" in
-		"$DISTFEEDS") continue ;;
-	esac
-	filter_legacy_entries "$repo_file"
+	done < "$file"
 done
 
-if grep -Eiq 'sourceforge\.net/projects/openwrt-passwall-build|passwall2|/kmods/' \
+if [ -z "$TARGET_FEED" ]; then
+	echo "ERROR: This firmware's signed qualcommax/ipq60xx target APK feed was not found." >&2
+	exit 1
+fi
+
+TMP="$DISTFEEDS.ax6600.$$"
+{
+	printf '%s\n' '# ImmortalWrt 25.12.2 AX6600 repositories'
+	printf '%s\n' "$TARGET_FEED"
+	for feed in base luci packages routing telephony; do
+		printf '%s/%s/packages.adb\n' "$MIRROR_ROOT/packages/$ARCH" "$feed"
+	done
+} > "$TMP"
+chmod 0644 "$TMP"
+mv "$TMP" "$DISTFEEDS"
+
+# Remove active entries from all secondary repository files. Third-party
+# PassWall feeds are not needed: PLUS builds these packages into the image.
+for file in "$APK_DIR/repositories" "$APK_DIR"/repositories.d/*.list; do
+	[ -f "$file" ] || continue
+	[ "$file" = "$DISTFEEDS" ] && continue
+	TMP="$file.ax6600.$$"
+	awk '/^[[:space:]]*#/ || /^[[:space:]]*$/ { print }' "$file" > "$TMP"
+	chmod 0644 "$TMP"
+	mv "$TMP" "$file"
+done
+
+# Fail closed if a stale, official OpenWrt, SourceForge, kmods, or extra
+# architecture feed survived normalization.
+if grep -Eiq 'sourceforge\.net/projects/openwrt-passwall-build|passwall2|/kmods/|downloads\.openwrt\.org|downloads\.immortalwrt\.org|/packages/(x86_64|aarch64_cortex-a72|aarch64_generic)/' \
 	"$APK_DIR/repositories" "$APK_DIR"/repositories.d/*.list 2>/dev/null; then
 	echo "ERROR: stale or incompatible APK repository entry remains." >&2
 	exit 1
 fi
+
+for feed in base luci packages routing telephony; do
+	url="$MIRROR_ROOT/packages/$ARCH/$feed/packages.adb"
+	grep -Fqx "$url" "$DISTFEEDS" || {
+		echo "ERROR: required ImmortalWrt Vsean feed is missing: $url" >&2
+		exit 1
+	}
+done
 
 exit 0
