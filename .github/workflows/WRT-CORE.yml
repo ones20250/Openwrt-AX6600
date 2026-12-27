@@ -1020,10 +1020,6 @@ jobs:
               gh cache delete "$CACHE_ID" --repo "$GH_REPO" ||
                 echo "::warning::Failed to delete cache $CACHE_ID"
             done
-\\t$(INSTALL_DATA) $(PKG_BUILD_DIR)/apk/immortalwrt-25.12.pem' "$KEYRING_MK"; then
-            echo "::error::ImmortalWrt 25.12 key install recipe must be tab-indented."
-            exit 1
-          fi
 
           if [[ "${WRT_CONFIG,,}" == *"test"* ]]; then
             cat $GITHUB_WORKSPACE/Config/$WRT_CONFIG.txt >> .config
