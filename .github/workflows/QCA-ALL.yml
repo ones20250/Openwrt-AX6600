@@ -12,6 +12,7 @@ on:
     paths:
       - '.github/workflows/QCA-ALL.yml'
       - '.github/workflows/WRT-CORE.yml'
+      - '.github/workflows/Cancel-Stale-Builds.yml'
       - 'Config/**'
       - 'Scripts/**'
       - 'files/**'
