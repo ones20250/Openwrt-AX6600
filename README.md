@@ -75,7 +75,7 @@ Releases 页面每个版本包含以下文件（PURE 与 PLUS 分开发布，Rel
 |------|------|
 | `源码作者-分支-pure/plus-设备型号-时间.bin` 等 | 固件本体；文件名带 `factory` 用于从原厂固件首次刷入，带 `sysupgrade` 用于 OpenWrt/ImmortalWrt 系统内升级 |
 | `Config-配置-版本-作者-分支-时间.txt` | 本次编译使用的完整 `.config`，便于复现构建或二次定制 |
-| `Packages-配置-版本-作者-分支-时间.txt` | PLUS 版外部插件（PassWall 一代及其依赖 feed）的仓库与固定 commit 记录，仅 `PLUS` 版生成，便于排查上游变更 |
+| `Packages-配置-版本-作者-分支-时间.txt` | 两个版本均记录 ImmortalWrt `packages` / `luci` feed 的实际 commit；PLUS 额外记录 PassWall 主程序、运行依赖 feed 与滚动 APK 版本号 |
 
 ---
 
@@ -196,9 +196,10 @@ Releases 页面每个版本包含以下文件（PURE 与 PLUS 分开发布，Rel
 - **每次构建前更新软件源**：执行 `./scripts/feeds update -a`，同步当前配置分支可用的最新软件包元数据；ImmortalWrt 核心源码仍固定在审核通过的稳定 Commit，官方 packages / luci feed 跟随 `openwrt-25.12` 稳定分支最新提交，不混入 master / SNAPSHOT。
 - **PLUS 的 PassWall 主程序滚动更新**：每次构建从 `Openwrt-Passwall/openwrt-passwall` 默认分支解析最新完整 Commit，再拉取编译；不再长期固定旧 Commit。
 - **PassWall 运行依赖同步更新**：每次 PLUS 构建同步 `Openwrt-Passwall/openwrt-passwall-packages` 默认分支最新 feed，覆盖 Xray、sing-box 等依赖包；依赖由 feed 元数据和 Kconfig 在 `make defconfig` 阶段解析，必须随主程序一起检查和构建，不能只更新 LuCI 主程序。
-- **PURE / PLUS 一致执行基础软件包更新**：PURE 不集成 PassWall；PLUS 额外执行 PassWall 主程序和依赖 feed 的滚动更新。两个版本均不得引入 PassWall2。
-- **版本可追溯**：每次构建将官方 `packages` / `luci` 稳定 feed、PassWall 主程序 Commit 和 PassWall 依赖 feed Commit 全部写入 `Packages-*.txt`；PURE / PLUS 都记录基础 feed，PLUS 额外记录 PassWall 组件与依赖。Release 对应记录用于核查本次构建所用版本。滚动更新不等于不记录版本，发布产物仍必须可复现。
-- **构建验收**：更新后必须通过 `.config` 依赖解析、PassWall 相关包编译和最终 APK 索引签名验证；依赖缺失、ABI 不兼容或签名错误时禁止发布。
+- **滚动 APK 版本号**：APK 只根据包版本号判断是否升级，Git Commit 改变并不自动代表 APK 版本变大。每次 PLUS 构建使用递增的 GitHub Actions run number 更新 PassWall 主程序及依赖包的 `PKG_RELEASE`；同时将 `luci-i18n-passwall-zh-cn` 的 `PKG_PO_VERSION` 设为与主程序一致的 `PKG_VERSION-rPKG_RELEASE`，避免中文语言包因版本号不变而一直留在升级列表。
+- **PURE / PLUS 一致执行基础软件包更新**：PURE 和 PLUS 都更新 ImmortalWrt 25.12 稳定软件源并生成各自签名 APK 软件源；PURE 保持不预装 PassWall，PLUS 额外滚动更新 PassWall 主程序、中文语言包及运行依赖。两个版本均不得引入 PassWall2。
+- **版本可追溯**：每次构建将官方 `packages` / `luci` 稳定 feed、PassWall 主程序 Commit、PassWall 依赖 feed Commit 和滚动 release 号写入 `Packages-*.txt`；PURE / PLUS 都记录基础 feed，PLUS 额外记录 PassWall 组件与依赖。Release 对应记录用于核查本次构建所用版本。
+- **构建验收**：PLUS 必须验证最终固件 manifest、中文语言包 APK 文件及版本完全一致，并通过签名软件源的 `apk policy` 确认该版本确实存在；发布后还要核对远程 APK 软件源中对应 APK 文件存在。PURE / PLUS 均须通过实际 APK 索引签名验证；依赖缺失、ABI 不兼容、语言包未生成或索引缺包时禁止发布。
 
 ### 版本与验证建议
 
