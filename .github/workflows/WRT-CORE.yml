@@ -624,9 +624,12 @@ jobs:
             fi
             MATCHED=false
             for APK_FILE in "${APK_FILES[@]}"; do
+              # APK .PKGINFO is plain text, but spacing can vary between apk-tools
+              # versions. Parse keys with POSIX whitespace handling and print the
+              # values on mismatch so a real package/version issue is diagnosable.
               PKGINFO=$(tar -xOf "$APK_FILE" .PKGINFO 2>/dev/null || true)
-              APK_NAME=$(awk -F' = ' '$1 == "pkgname" {print $2; exit}' <<< "$PKGINFO")
-              APK_VERSION=$(awk -F' = ' '$1 == "pkgver" {print $2; exit}' <<< "$PKGINFO")
+              APK_NAME=$(sed -nE 's/^[[:space:]]*pkgname[[:space:]]*=[[:space:]]*([^[:space:]]+)[[:space:]]*$/\\1/p' <<< "$PKGINFO" | head -n1 | tr -d '\\r')
+              APK_VERSION=$(sed -nE 's/^[[:space:]]*pkgver[[:space:]]*=[[:space:]]*([^[:space:]]+)[[:space:]]*$/\\1/p' <<< "$PKGINFO" | head -n1 | tr -d '\\r')
               if [[ "$APK_NAME" == "$PKG" && "$APK_VERSION" == "$MANIFEST_VERSION" ]]; then
                 echo "[PASS] $PKG version $APK_VERSION is both installed in firmware and built as an APK: $APK_FILE"
                 MATCHED=true
@@ -639,7 +642,13 @@ jobs:
               fi
             done
             if [[ "$MATCHED" != true ]]; then
-              echo "::error::Built APK version for $PKG does not match firmware manifest version $MANIFEST_VERSION."
+              echo "::error::APK metadata mismatch for $PKG: manifest=$MANIFEST_VERSION; candidates:"
+              for APK_FILE in "${APK_FILES[@]}"; do
+                PKGINFO=$(tar -xOf "$APK_FILE" .PKGINFO 2>/dev/null || true)
+                APK_NAME=$(sed -nE 's/^[[:space:]]*pkgname[[:space:]]*=[[:space:]]*(.*)$/\\1/p' <<< "$PKGINFO" | head -n1 | tr -d '\\r')
+                APK_VERSION=$(sed -nE 's/^[[:space:]]*pkgver[[:space:]]*=[[:space:]]*(.*)$/\\1/p' <<< "$PKGINFO" | head -n1 | tr -d '\\r')
+                echo "  file=$APK_FILE pkgname=[$APK_NAME] pkgver=[$APK_VERSION]"
+              done
               printf '%s\\n' "${APK_FILES[@]}"
               exit 1
             fi
