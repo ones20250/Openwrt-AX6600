@@ -597,108 +597,65 @@ jobs:
           make -j$(nproc) BUILD_TIME_LOG="$GITHUB_WORKSPACE/build-reports/parallel.tsv" || \
             make -j1 V=s BUILD_TIME_LOG="$GITHUB_WORKSPACE/build-reports/serial.tsv"
 
-      - name: Validate PassWall rolling packages
-        if: env.WRT_TEST != 'true' && env.WRT_PROFILE == 'PLUS'
+      - name: Validate PassWall APKs for PURE and PLUS
+        if: env.WRT_TEST != 'true'
         shell: bash
         run: |
           set -euo pipefail
           cd ./wrt/
-          echo "Firmware build output root: $PWD"
           mapfile -t MANIFESTS < <(find ./bin/targets -type f -name '*.manifest' | sort)
           if (( ${#MANIFESTS[@]} == 0 )); then
             echo "::error::No firmware manifest found after compilation."
             exit 1
           fi
           MANIFEST="${MANIFESTS[0]}"
-          for PKG in luci-app-passwall luci-i18n-passwall-zh-cn; do
-            MANIFEST_VERSION=$(awk -v pkg="$PKG" '$1 == pkg {print $3; exit}' "$MANIFEST")
-            if [[ -z "$MANIFEST_VERSION" ]]; then
-              echo "::error::Required PassWall package missing from firmware manifest: $PKG"
-              exit 1
-            fi
+
+          # Both profiles must publish all six packages into their own signed APK feed.
+          # PURE keeps them as m (manual install); PLUS includes them in the image.
+          for PKG in luci-app-passwall luci-i18n-passwall-zh-cn xray-core sing-box v2ray-geoip v2ray-geosite; do
             mapfile -t APK_FILES < <(find ./bin/packages -type f -name "$PKG-*.apk" | sort)
-            if (( ${#APK_FILES[@]} == 0 )); then
-              echo "::error::No built APK found for $PKG; it cannot be published to the device repository."
+            if (( ${#APK_FILES[@]} != 1 )); then
+              echo "::error::Expected exactly one built APK for $PKG; found ${#APK_FILES[@]}."
+              printf '%s\\n' "${APK_FILES[@]}"
               exit 1
             fi
-            MATCHED=false
-          for APK_FILE in "${APK_FILES[@]}"; do
-            # OpenWrt APK files are versioned by the package name and exact
-            # pkgver in the filename. The APK payload is a concatenation of
-            # signed tar streams, so plain tar -xOf .PKGINFO reads the wrong
-            # stream and returns empty metadata. Match the canonical filename;
-            # the signed repository index and apk policy are verified below.
-            APK_BASENAME=$(basename "$APK_FILE")
-            if [[ "$APK_BASENAME" == "$PKG-$MANIFEST_VERSION.apk" ]]; then
-              echo "[PASS] $PKG version $MANIFEST_VERSION is built as $APK_BASENAME and present in firmware manifest."
-              MATCHED=true
-              if [[ "$PKG" == "luci-i18n-passwall-zh-cn" ]]; then
-                echo "PASSWALL_LANG_VERSION=$MANIFEST_VERSION" >> "$GITHUB_ENV"
-              else
-                echo "PASSWALL_APP_VERSION=$MANIFEST_VERSION" >> "$GITHUB_ENV"
-              fi
-              break
+            APK_BASENAME=$(basename "${APK_FILES[0]}")
+            PKG_VERSION="${APK_BASENAME#"$PKG"-}"
+            PKG_VERSION="${PKG_VERSION%.apk}"
+            if [[ -z "$PKG_VERSION" || "$PKG_VERSION" == "$APK_BASENAME" ]]; then
+              echo "::error::Could not parse built APK version for $PKG: $APK_BASENAME"
+              exit 1
             fi
+
+            MANIFEST_VERSION=$(awk -v pkg="$PKG" '$1 == pkg {print $3; exit}' "$MANIFEST")
+            if [[ "$WRT_PROFILE" == "PLUS" ]]; then
+              if [[ "$MANIFEST_VERSION" != "$PKG_VERSION" ]]; then
+                echo "::error::PLUS firmware manifest version for $PKG ('$MANIFEST_VERSION') differs from APK ('$PKG_VERSION')."
+                exit 1
+              fi
+              echo "[PASS] PLUS preinstalls $PKG=$PKG_VERSION and publishes its APK."
+            else
+              if [[ -n "$MANIFEST_VERSION" ]]; then
+                echo "::error::PURE must not preinstall $PKG; found it in firmware manifest at $MANIFEST_VERSION."
+                exit 1
+              fi
+              echo "[PASS] PURE keeps $PKG out of firmware but publishes $PKG=$PKG_VERSION for manual installation."
+            fi
+
+            case "$PKG" in
+              luci-app-passwall) echo "PASSWALL_APP_VERSION=$PKG_VERSION" >> "$GITHUB_ENV" ;;
+              luci-i18n-passwall-zh-cn) echo "PASSWALL_LANG_VERSION=$PKG_VERSION" >> "$GITHUB_ENV" ;;
+              xray-core) echo "XRAY_CORE_VERSION=$PKG_VERSION" >> "$GITHUB_ENV" ;;
+              sing-box) echo "SING_BOX_VERSION=$PKG_VERSION" >> "$GITHUB_ENV" ;;
+              v2ray-geoip) echo "V2RAY_GEOIP_VERSION=$PKG_VERSION" >> "$GITHUB_ENV" ;;
+              v2ray-geosite) echo "V2RAY_GEOSITE_VERSION=$PKG_VERSION" >> "$GITHUB_ENV" ;;
+            esac
           done
-          if [[ "$MATCHED" != true ]]; then
-            echo "::error::No APK filename matches $PKG version $MANIFEST_VERSION; candidates:"
-            printf '%s\\n' "${APK_FILES[@]}"
+
+          if grep -Eq '^CONFIG_PACKAGE_luci-app-passwall2=(y|m)$' .config; then
+            echo "::error::PassWall2 is forbidden in both PURE and PLUS profiles."
             exit 1
           fi
-          done
-
-          # The PLUS profile must actually ship the latest stable PassWall
-          # proxy engines selected by the current passwall_packages feed.
-          for PKG in xray-core sing-box; do
-            ENGINE_VERSION=$(awk -v pkg="$PKG" '$1 == pkg {print $3; exit}' "$MANIFEST")
-            if [[ -z "$ENGINE_VERSION" ]]; then
-              echo "::error::Required PassWall engine missing from firmware manifest: $PKG"
-              exit 1
-            fi
-            mapfile -t ENGINE_APKS < <(find ./bin/packages -type f -name "$PKG-*.apk" | sort)
-            if (( ${#ENGINE_APKS[@]} == 0 )); then
-              echo "::error::No built APK found for PassWall engine $PKG."
-              exit 1
-            fi
-            if ! printf '%s\\n' "${ENGINE_APKS[@]##*/}" | grep -Fxq "$PKG-$ENGINE_VERSION.apk"; then
-              echo "::error::Built APK does not match manifest version for $PKG=$ENGINE_VERSION"
-              printf '%s\\n' "${ENGINE_APKS[@]}"
-              exit 1
-            fi
-            echo "[PASS] PassWall engine $PKG=$ENGINE_VERSION is built and included in firmware."
-            if [[ "$PKG" == "xray-core" ]]; then
-              echo "XRAY_CORE_VERSION=$ENGINE_VERSION" >> "$GITHUB_ENV"
-            else
-              echo "SING_BOX_VERSION=$ENGINE_VERSION" >> "$GITHUB_ENV"
-            fi
-          done
-
-          # PassWall shunt routing requires both real GeoIP and Geosite data
-          # packages. PassWall links their /usr/share/v2ray files into its
-          # runtime geodata directory before launching Xray or sing-box.
-          for PKG in v2ray-geoip v2ray-geosite; do
-            GEO_VERSION=$(awk -v pkg="$PKG" '$1 == pkg {print $3; exit}' "$MANIFEST")
-            if [[ -z "$GEO_VERSION" ]]; then
-              echo "::error::Required PassWall geodata package missing from firmware manifest: $PKG"
-              exit 1
-            fi
-            mapfile -t GEO_APKS < <(find ./bin/packages -type f -name "$PKG-*.apk" | sort)
-            if (( ${#GEO_APKS[@]} == 0 )); then
-              echo "::error::No built APK found for PassWall geodata package $PKG."
-              exit 1
-            fi
-            if ! printf '%s\\n' "${GEO_APKS[@]##*/}" | grep -Fxq "$PKG-$GEO_VERSION.apk"; then
-              echo "::error::Built geodata APK does not match manifest version for $PKG=$GEO_VERSION"
-              printf '%s\\n' "${GEO_APKS[@]}"
-              exit 1
-            fi
-            echo "[PASS] PassWall geodata $PKG=$GEO_VERSION is built and included in firmware."
-            if [[ "$PKG" == "v2ray-geoip" ]]; then
-              echo "V2RAY_GEOIP_VERSION=$GEO_VERSION" >> "$GITHUB_ENV"
-            else
-              echo "V2RAY_GEOSITE_VERSION=$GEO_VERSION" >> "$GITHUB_ENV"
-            fi
-          done
 
       - name: Collect Build Reports
         if: env.WRT_TEST != 'true' && always()
@@ -898,8 +855,7 @@ jobs:
               --repositories-file "$VERIFY_REPOS" --cache-dir "$MIRROR_TMP/cache" \
               update --force-refresh
             echo "All project and five ImmortalWrt Vsean APK indexes passed apk signature verification."
-            if [[ "$WRT_PROFILE" == "PLUS" ]]; then
-              for PKG_VERSION_PAIR in "luci-app-passwall:$PASSWALL_APP_VERSION" "luci-i18n-passwall-zh-cn:$PASSWALL_LANG_VERSION" "xray-core:$XRAY_CORE_VERSION" "sing-box:$SING_BOX_VERSION" "v2ray-geoip:$V2RAY_GEOIP_VERSION" "v2ray-geosite:$V2RAY_GEOSITE_VERSION"; do
+            for PKG_VERSION_PAIR in "luci-app-passwall:$PASSWALL_APP_VERSION" "luci-i18n-passwall-zh-cn:$PASSWALL_LANG_VERSION" "xray-core:$XRAY_CORE_VERSION" "sing-box:$SING_BOX_VERSION" "v2ray-geoip:$V2RAY_GEOIP_VERSION" "v2ray-geosite:$V2RAY_GEOSITE_VERSION"; do
                 PKG="${PKG_VERSION_PAIR%%:*}"
                 EXPECTED_VERSION="${PKG_VERSION_PAIR#*:}"
                 POLICY_OUTPUT=$("$APK_HOST" --root "$APK_ROOT" --keys-dir "$APK_KEYS_DIR" \
@@ -911,16 +867,18 @@ jobs:
                 fi
                 echo "[PASS] Signed runtime repository offers $PKG $EXPECTED_VERSION."
               done
-              # The just-built firmware and its own signed repository must agree:
-              # these two packages must not remain in apk's upgradeable list.
+            done
+            if [[ "$WRT_PROFILE" == "PLUS" ]]; then
+              # The PLUS image already contains the same versions as its signed feed.
               UPGRADEABLE_PASSWALL=$("$APK_HOST" --root "$APK_ROOT" --keys-dir "$APK_KEYS_DIR" \
                 --repositories-file "$VERIFY_REPOS" list -u | grep -E '^(luci-app-passwall|luci-i18n-passwall-zh-cn|xray-core|sing-box|v2ray-geoip|v2ray-geosite)-' || true)
               if [[ -n "$UPGRADEABLE_PASSWALL" ]]; then
-                echo "::error::PassWall packages/engines are still marked upgradeable in the fresh firmware rootfs:"
+                echo "::error::PassWall packages/engines are still marked upgradeable in the fresh PLUS firmware rootfs:"
                 echo "$UPGRADEABLE_PASSWALL"
                 exit 1
               fi
-              echo "[PASS] PassWall app, zh-cn translation, Xray, sing-box, GeoIP and Geosite are absent from the fresh firmware upgrade list."
+            else
+              echo "[PASS] PURE signed APK repository exposes PassWall, zh-cn, Xray, sing-box, GeoIP and Geosite for manual installation."
             fi
             rm -rf "$MIRROR_TMP"
             trap - EXIT
@@ -1020,11 +978,12 @@ jobs:
           if [[ -f "$SRC/targets/$WRT_TARGET/$WRT_SUBTARGET/packages/public-key.pem" ]]; then
             gh api "repos/$GITHUB_REPOSITORY/contents/$KEY_PATH?ref=$WRT_FEED_BRANCH" --jq '.sha' >/dev/null
           fi
-          if [[ "$WRT_PROFILE" == "PLUS" ]]; then
-            for PKG in luci-app-passwall luci-i18n-passwall-zh-cn v2ray-geoip v2ray-geosite; do
+          for PKG in luci-app-passwall luci-i18n-passwall-zh-cn xray-core sing-box v2ray-geoip v2ray-geosite; do
               case "$PKG" in
                 luci-app-passwall) EXPECTED_VERSION="$PASSWALL_APP_VERSION" ;;
                 luci-i18n-passwall-zh-cn) EXPECTED_VERSION="$PASSWALL_LANG_VERSION" ;;
+                xray-core) EXPECTED_VERSION="$XRAY_CORE_VERSION" ;;
+                sing-box) EXPECTED_VERSION="$SING_BOX_VERSION" ;;
                 v2ray-geoip) EXPECTED_VERSION="$V2RAY_GEOIP_VERSION" ;;
                 v2ray-geosite) EXPECTED_VERSION="$V2RAY_GEOSITE_VERSION" ;;
               esac
@@ -1054,8 +1013,7 @@ jobs:
                 exit 1
               fi
               echo "Verified published PassWall APK: $FEED_PATH ($EXPECTED_VERSION; blob $REMOTE_BLOB_SHA)"
-            done
-          fi
+          done
           echo "Signed APK repository published; all ${#PUBLISHED_INDEXES[@]} authenticated packages.adb indexes are present: $WRT_FEED_ROOT"
 
       - name: Build Summary
