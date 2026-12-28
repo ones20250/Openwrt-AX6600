@@ -623,35 +623,29 @@ jobs:
               exit 1
             fi
             MATCHED=false
-            for APK_FILE in "${APK_FILES[@]}"; do
-              # APK .PKGINFO is plain text, but spacing can vary between apk-tools
-              # versions. Parse keys with POSIX whitespace handling and print the
-              # values on mismatch so a real package/version issue is diagnosable.
-              PKGINFO=$(tar -xOf "$APK_FILE" .PKGINFO 2>/dev/null || true)
-              APK_NAME=$(sed -nE 's/^[[:space:]]*pkgname[[:space:]]*=[[:space:]]*([^[:space:]]+)[[:space:]]*$/\1/p' <<< "$PKGINFO" | head -n1 | tr -d '\r')
-              APK_VERSION=$(sed -nE 's/^[[:space:]]*pkgver[[:space:]]*=[[:space:]]*([^[:space:]]+)[[:space:]]*$/\1/p' <<< "$PKGINFO" | head -n1 | tr -d '\r')
-              if [[ "$APK_NAME" == "$PKG" && "$APK_VERSION" == "$MANIFEST_VERSION" ]]; then
-                echo "[PASS] $PKG version $APK_VERSION is both installed in firmware and built as an APK: $APK_FILE"
-                MATCHED=true
-                if [[ "$PKG" == "luci-i18n-passwall-zh-cn" ]]; then
-                  echo "PASSWALL_LANG_VERSION=$APK_VERSION" >> "$GITHUB_ENV"
-                else
-                  echo "PASSWALL_APP_VERSION=$APK_VERSION" >> "$GITHUB_ENV"
-                fi
-                break
+          for APK_FILE in "${APK_FILES[@]}"; do
+            # OpenWrt APK files are versioned by the package name and exact
+            # pkgver in the filename. The APK payload is a concatenation of
+            # signed tar streams, so plain tar -xOf .PKGINFO reads the wrong
+            # stream and returns empty metadata. Match the canonical filename;
+            # the signed repository index and apk policy are verified below.
+            APK_BASENAME=$(basename "$APK_FILE")
+            if [[ "$APK_BASENAME" == "$PKG-$MANIFEST_VERSION.apk" ]]; then
+              echo "[PASS] $PKG version $MANIFEST_VERSION is built as $APK_BASENAME and present in firmware manifest."
+              MATCHED=true
+              if [[ "$PKG" == "luci-i18n-passwall-zh-cn" ]]; then
+                echo "PASSWALL_LANG_VERSION=$MANIFEST_VERSION" >> "$GITHUB_ENV"
+              else
+                echo "PASSWALL_APP_VERSION=$MANIFEST_VERSION" >> "$GITHUB_ENV"
               fi
-            done
-            if [[ "$MATCHED" != true ]]; then
-              echo "::error::APK metadata mismatch for $PKG: manifest=$MANIFEST_VERSION; candidates:"
-              for APK_FILE in "${APK_FILES[@]}"; do
-                PKGINFO=$(tar -xOf "$APK_FILE" .PKGINFO 2>/dev/null || true)
-                APK_NAME=$(sed -nE 's/^[[:space:]]*pkgname[[:space:]]*=[[:space:]]*(.*)$/\1/p' <<< "$PKGINFO" | head -n1 | tr -d '\r')
-                APK_VERSION=$(sed -nE 's/^[[:space:]]*pkgver[[:space:]]*=[[:space:]]*(.*)$/\1/p' <<< "$PKGINFO" | head -n1 | tr -d '\r')
-                echo "  file=$APK_FILE pkgname=[$APK_NAME] pkgver=[$APK_VERSION]"
-              done
-              printf '%s\n' "${APK_FILES[@]}"
-              exit 1
+              break
             fi
+          done
+          if [[ "$MATCHED" != true ]]; then
+            echo "::error::No APK filename matches $PKG version $MANIFEST_VERSION; candidates:"
+            printf '%s\\n' "${APK_FILES[@]}"
+            exit 1
+          fi
           done
 
       - name: Collect Build Reports
