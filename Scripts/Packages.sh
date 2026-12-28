@@ -103,8 +103,7 @@ UPDATE_PACKAGE() {
 # while GENERAL_AX6600_PLUS.txt promotes them to y for the PLUS image.
 UPDATE_PACKAGE "passwall" "Openwrt-Passwall/openwrt-passwall" "latest" "pkg"
 
-if [[ "${WRT_PROFILE^^}" == "PLUS" ]]; then
-	# PassWall 一代 LuCI 插件：每次构建解析上游默认分支最新提交，
+# PassWall 一代 LuCI 插件：每次 PURE / PLUS 构建都解析上游默认分支最新提交，
 	# 并将解析出的完整 SHA 写入 Packages 版本记录，确保滚动更新可追溯、可复现。
 	# APK compares package versions, not Git commit SHAs. Bump release numbers for every
 	# rolling build so unchanged upstream PKG_VERSION cannot leave stale packages upgradeable.
@@ -167,6 +166,7 @@ PY
 	if [ -n "$GITHUB_WORKSPACE" ]; then
 		echo "passwall rolling release $PASSWALL_BUILD_RELEASE (app + zh-cn translation + $PASSWALL_DEP_RELEASE_COUNT dependency recipes)" >> "$GITHUB_WORKSPACE/package-versions.txt"
 	fi
+if [[ "${WRT_PROFILE^^}" == "PLUS" ]]; then
 	# 分区扩容与网络唤醒：源码仅 PLUS 版拉取，PURE 纯净版不集成
 	UPDATE_PACKAGE "partexp" "sirpdboy/luci-app-partexp" "ef79d6b8c7f1e4d476be55dabb4c34d5b7f334c5"
 	UPDATE_PACKAGE "viking" "ones20250/packages" "a90d3a6ae36f3bedc26c4397c8211a4afc9d8fc5" "" "luci-app-timewol luci-app-wolplus luci-app-wolultra"
