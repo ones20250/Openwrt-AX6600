@@ -105,12 +105,12 @@ if [[ "${WRT_PROFILE^^}" == "PLUS" ]]; then
 	UPDATE_PACKAGE "passwall" "Openwrt-Passwall/openwrt-passwall" "latest" "pkg"
 	# APK compares package versions, not Git commit SHAs. Bump release numbers for every
 	# rolling build so unchanged upstream PKG_VERSION cannot leave stale packages upgradeable.
-	local PASSWALL_BUILD_RELEASE="${GITHUB_RUN_NUMBER:-}"
+	PASSWALL_BUILD_RELEASE="${GITHUB_RUN_NUMBER:-}"
 	if [[ ! "${PASSWALL_BUILD_RELEASE}" =~ ^[1-9][0-9]*$ ]]; then
 		echo "::error::GITHUB_RUN_NUMBER is missing/invalid; cannot version rolling PassWall packages."
-		return 1
+		exit 1
 	fi
-	local PASSWALL_MK="./luci-app-passwall/Makefile"
+	PASSWALL_MK="./luci-app-passwall/Makefile"
 	if [[ ! -s "$PASSWALL_MK" ]] || ! grep -q '^PKG_VERSION:=' "$PASSWALL_MK" || ! grep -q '^PKG_RELEASE:=' "$PASSWALL_MK"; then
 		echo "::error::PassWall Makefile is missing PKG_VERSION/PKG_RELEASE."
 		return 1
@@ -135,7 +135,7 @@ PY
 	# Apply the same monotonic release to every literal-release package in the
 	# PassWall runtime dependency feed. Only numeric PKG_RELEASE assignments are
 	# changed; custom expressions and source versions remain intact.
-	local PASSWALL_DEP_RELEASE_COUNT
+	PASSWALL_DEP_RELEASE_COUNT
 	PASSWALL_DEP_RELEASE_COUNT=$(python3 - "$PASSWALL_BUILD_RELEASE" ../feeds/passwall_packages <<'PY'
 import pathlib, re, sys
 release, root = sys.argv[1], pathlib.Path(sys.argv[2])
@@ -160,7 +160,7 @@ PY
 	echo "PassWall dependency package Makefiles with rolling PKG_RELEASE: $PASSWALL_DEP_RELEASE_COUNT"
 	if [[ ! "$PASSWALL_DEP_RELEASE_COUNT" =~ ^[1-9][0-9]*$ ]]; then
 		echo "::error::No PassWall dependency packages received rolling release numbers."
-		return 1
+		exit 1
 	fi
 	if [ -n "$GITHUB_WORKSPACE" ]; then
 		echo "passwall rolling release $PASSWALL_BUILD_RELEASE (app + zh-cn translation + $PASSWALL_DEP_RELEASE_COUNT dependency recipes)" >> "$GITHUB_WORKSPACE/package-versions.txt"
