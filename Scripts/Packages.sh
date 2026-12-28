@@ -99,10 +99,13 @@ UPDATE_PACKAGE() {
 #UPDATE_PACKAGE "homeproxy" "ones20250/homeproxy" "master"
 #UPDATE_PACKAGE "momo" "nikkinikki-org/OpenWrt-momo" "main"
 #UPDATE_PACKAGE "nikki" "nikkinikki-org/OpenWrt-nikki" "main"
+# PassWall LuCI packages are built for both signed APK feeds; PURE selects them as m,
+# while GENERAL_AX6600_PLUS.txt promotes them to y for the PLUS image.
+UPDATE_PACKAGE "passwall" "Openwrt-Passwall/openwrt-passwall" "latest" "pkg"
+
 if [[ "${WRT_PROFILE^^}" == "PLUS" ]]; then
 	# PassWall 一代 LuCI 插件：每次构建解析上游默认分支最新提交，
 	# 并将解析出的完整 SHA 写入 Packages 版本记录，确保滚动更新可追溯、可复现。
-	UPDATE_PACKAGE "passwall" "Openwrt-Passwall/openwrt-passwall" "latest" "pkg"
 	# APK compares package versions, not Git commit SHAs. Bump release numbers for every
 	# rolling build so unchanged upstream PKG_VERSION cannot leave stale packages upgradeable.
 	PASSWALL_BUILD_RELEASE="${GITHUB_RUN_NUMBER:-}"
