@@ -648,6 +648,32 @@ jobs:
           fi
           done
 
+          # The PLUS profile must actually ship the latest stable PassWall
+          # proxy engines selected by the current passwall_packages feed.
+          for PKG in xray-core sing-box; do
+            ENGINE_VERSION=$(awk -v pkg="$PKG" '$1 == pkg {print $3; exit}' "$MANIFEST")
+            if [[ -z "$ENGINE_VERSION" ]]; then
+              echo "::error::Required PassWall engine missing from firmware manifest: $PKG"
+              exit 1
+            fi
+            mapfile -t ENGINE_APKS < <(find ./bin/packages -type f -name "$PKG-*.apk" | sort)
+            if (( ${#ENGINE_APKS[@]} == 0 )); then
+              echo "::error::No built APK found for PassWall engine $PKG."
+              exit 1
+            fi
+            if ! printf '%s\\n' "${ENGINE_APKS[@]##*/}" | grep -Fxq "$PKG-$ENGINE_VERSION.apk"; then
+              echo "::error::Built APK does not match manifest version for $PKG=$ENGINE_VERSION"
+              printf '%s\\n' "${ENGINE_APKS[@]}"
+              exit 1
+            fi
+            echo "[PASS] PassWall engine $PKG=$ENGINE_VERSION is built and included in firmware."
+            if [[ "$PKG" == "xray-core" ]]; then
+              echo "XRAY_CORE_VERSION=$ENGINE_VERSION" >> "$GITHUB_ENV"
+            else
+              echo "SING_BOX_VERSION=$ENGINE_VERSION" >> "$GITHUB_ENV"
+            fi
+          done
+
       - name: Collect Build Reports
         if: env.WRT_TEST != 'true' && always()
         continue-on-error: true
@@ -847,7 +873,7 @@ jobs:
               update --force-refresh
             echo "All project and five ImmortalWrt Vsean APK indexes passed apk signature verification."
             if [[ "$WRT_PROFILE" == "PLUS" ]]; then
-              for PKG_VERSION_PAIR in "luci-app-passwall:$PASSWALL_APP_VERSION" "luci-i18n-passwall-zh-cn:$PASSWALL_LANG_VERSION"; do
+              for PKG_VERSION_PAIR in "luci-app-passwall:$PASSWALL_APP_VERSION" "luci-i18n-passwall-zh-cn:$PASSWALL_LANG_VERSION" "xray-core:$XRAY_CORE_VERSION" "sing-box:$SING_BOX_VERSION"; do
                 PKG="${PKG_VERSION_PAIR%%:*}"
                 EXPECTED_VERSION="${PKG_VERSION_PAIR#*:}"
                 POLICY_OUTPUT=$("$APK_HOST" --root "$APK_ROOT" --keys-dir "$APK_KEYS_DIR" \
@@ -862,13 +888,13 @@ jobs:
               # The just-built firmware and its own signed repository must agree:
               # these two packages must not remain in apk's upgradeable list.
               UPGRADEABLE_PASSWALL=$("$APK_HOST" --root "$APK_ROOT" --keys-dir "$APK_KEYS_DIR" \
-                --repositories-file "$VERIFY_REPOS" list -u | grep -E '^(luci-app-passwall|luci-i18n-passwall-zh-cn)-' || true)
+                --repositories-file "$VERIFY_REPOS" list -u | grep -E '^(luci-app-passwall|luci-i18n-passwall-zh-cn|xray-core|sing-box)-' || true)
               if [[ -n "$UPGRADEABLE_PASSWALL" ]]; then
-                echo "::error::PassWall packages are still marked upgradeable in the fresh firmware rootfs:"
+                echo "::error::PassWall packages/engines are still marked upgradeable in the fresh firmware rootfs:"
                 echo "$UPGRADEABLE_PASSWALL"
                 exit 1
               fi
-              echo "[PASS] PassWall app and zh-cn translation are absent from the fresh firmware upgrade list."
+              echo "[PASS] PassWall app, zh-cn translation, Xray and sing-box are absent from the fresh firmware upgrade list."
             fi
             rm -rf "$MIRROR_TMP"
             trap - EXIT
