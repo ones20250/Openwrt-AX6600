@@ -248,13 +248,13 @@ if [[ ! "$ROLLING_PACKAGE_RELEASE" =~ ^[1-9][0-9]*$ ]]; then
 fi
 ROLLING_RELEASE_REPORT="$GITHUB_WORKSPACE/package-release-rollover.txt"
 : > "$ROLLING_RELEASE_REPORT"
-python3 - "$ROLLING_PACKAGE_RELEASE" "$PWD" ../feeds <<'PY'
+python3 - "$ROLLING_PACKAGE_RELEASE" "$PWD" ../feeds "$ROLLING_RELEASE_REPORT" <<'PY'
 import pathlib, re, sys
 run = int(sys.argv[1])
 roots = [("source-package-tree", pathlib.Path(sys.argv[2])),
          ("updated-feeds", pathlib.Path(sys.argv[3]))]
 excluded = {"kernel", "toolchain", "boot", "firmware", "base-files"}
-pattern = re.compile(r"^(\\s*PKG_RELEASE\\s*:?=\\s*)([0-9]+)(\\s*(?:#.*)?)$")
+pattern = re.compile(r"^(\s*PKG_RELEASE\s*:?=\s*)([0-9]+)(\s*(?:#.*)?)$")
 total_files = total_revisions = 0
 for label, root in roots:
     if not root.is_dir():
@@ -280,13 +280,13 @@ for label, root in roots:
             changed = True
             changed_revisions += 1
         if changed:
-            makefile.write_text("\\n".join(lines) + "\\n")
+            makefile.write_text("\n".join(lines) + "\n")
             changed_files += 1
     print(f"{label}: {changed_files} Makefiles, {changed_revisions} PKG_RELEASE entries advanced by run {run}")
     total_files += changed_files
     total_revisions += changed_revisions
-    with open(sys.argv[2] + "/../../package-release-rollover.txt", "a") as report:
-        report.write(f"{label}: {changed_files} Makefiles, {changed_revisions} PKG_RELEASE entries\\n")
+    with open(sys.argv[4], "a") as report:
+        report.write(f"{label}: {changed_files} Makefiles, {changed_revisions} PKG_RELEASE entries\n")
 if total_revisions == 0:
     raise SystemExit("No numeric PKG_RELEASE entries were advanced; refusing an unversioned rolling build.")
 print(f"TOTAL: {total_files} Makefiles, {total_revisions} package release entries")
