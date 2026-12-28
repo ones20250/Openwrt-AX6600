@@ -12,6 +12,16 @@ CONFIG_PER_FEED_REPO=y
 # Trust the official ImmortalWrt 25.12 release APK index-signing key.
 CONFIG_PACKAGE_openwrt-keyring=y
 
+# PassWall 一代及简体中文语言包：PURE 仅编译为 APK（m），不预装；PLUS 配置覆盖为 y。
+# 将 PassWall 及其运行依赖放入每个 profile 的签名软件源，保证 PURE 可手动安装。
+CONFIG_FEED_passwall_packages=m
+CONFIG_PACKAGE_luci-app-passwall=m
+CONFIG_PACKAGE_luci-i18n-passwall-zh-cn=m
+CONFIG_PACKAGE_xray-core=m
+CONFIG_PACKAGE_sing-box=m
+CONFIG_PACKAGE_v2ray-geoip=m
+CONFIG_PACKAGE_v2ray-geosite=m
+
 # LuCI 默认主题：Argon（上游包自带首次启动默认主题初始化）
 CONFIG_PACKAGE_luci-theme-argon=y
 
