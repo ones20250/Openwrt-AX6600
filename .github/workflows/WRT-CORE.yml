@@ -978,8 +978,10 @@ jobs:
               FOUND_PUBLISHED_VERSION=false
               for APK_FILE in "${PASSWALL_APKS[@]}"; do
                 PKGINFO=$(tar -xOf "$APK_FILE" .PKGINFO 2>/dev/null || true)
-                APK_NAME=$(awk -F' = ' '$1 == "pkgname" {print $2; exit}' <<< "$PKGINFO")
-                APK_VERSION=$(awk -F' = ' '$1 == "pkgver" {print $2; exit}' <<< "$PKGINFO")
+                # APK .PKGINFO whitespace is not guaranteed to use exactly " = ".
+                # Normalize both sides of '=' before comparing package identity/version.
+                APK_NAME=$(awk -F'=' '$1 ~ /^[[:space:]]*pkgname[[:space:]]*$/ {gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit}' <<< "$PKGINFO")
+                APK_VERSION=$(awk -F'=' '$1 ~ /^[[:space:]]*pkgver[[:space:]]*$/ {gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit}' <<< "$PKGINFO")
                 EXPECTED_VERSION="$([[ "$PKG" == "luci-app-passwall" ]] && echo "$PASSWALL_APP_VERSION" || echo "$PASSWALL_LANG_VERSION")"
                 if [[ "$APK_NAME" == "$PKG" && "$APK_VERSION" == "$EXPECTED_VERSION" ]]; then
                   RELATIVE_APK="${APK_FILE#"$SRC"/}"
