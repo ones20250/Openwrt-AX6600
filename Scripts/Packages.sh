@@ -113,7 +113,7 @@ if [[ "${WRT_PROFILE^^}" == "PLUS" ]]; then
 	PASSWALL_MK="./luci-app-passwall/Makefile"
 	if [[ ! -s "$PASSWALL_MK" ]] || ! grep -q '^PKG_VERSION:=' "$PASSWALL_MK" || ! grep -q '^PKG_RELEASE:=' "$PASSWALL_MK"; then
 		echo "::error::PassWall Makefile is missing PKG_VERSION/PKG_RELEASE."
-		return 1
+		exit 1
 	fi
 	python3 - "$PASSWALL_MK" "$PASSWALL_BUILD_RELEASE" <<'PY'
 import pathlib, re, sys
@@ -135,7 +135,6 @@ PY
 	# Apply the same monotonic release to every literal-release package in the
 	# PassWall runtime dependency feed. Only numeric PKG_RELEASE assignments are
 	# changed; custom expressions and source versions remain intact.
-	PASSWALL_DEP_RELEASE_COUNT
 	PASSWALL_DEP_RELEASE_COUNT=$(python3 - "$PASSWALL_BUILD_RELEASE" ../feeds/passwall_packages <<'PY'
 import pathlib, re, sys
 release, root = sys.argv[1], pathlib.Path(sys.argv[2])
