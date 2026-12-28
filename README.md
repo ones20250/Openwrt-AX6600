@@ -196,6 +196,8 @@ Releases 页面每个版本包含以下文件（PURE 与 PLUS 分开发布，Rel
 - **每次构建前更新软件源**：执行 `./scripts/feeds update -a`，同步当前配置分支可用的最新软件包元数据；ImmortalWrt 核心源码仍固定在审核通过的稳定 Commit，官方 packages / luci feed 跟随 `openwrt-25.12` 稳定分支最新提交，不混入 master / SNAPSHOT。
 - **PLUS 的 PassWall 主程序滚动更新**：每次构建从 `Openwrt-Passwall/openwrt-passwall` 默认分支解析最新完整 Commit，再拉取编译；不再长期固定旧 Commit。
 - **PassWall 运行依赖同步更新**：每次 PLUS 构建同步 `Openwrt-Passwall/openwrt-passwall-packages` 默认分支最新 feed，覆盖 Xray、sing-box 等依赖包；依赖由 feed 元数据和 Kconfig 在 `make defconfig` 阶段解析，必须随主程序一起检查和构建，不能只更新 LuCI 主程序。
+- **全量软件包滚动版本**：每次 PURE / PLUS 构建都先更新全部已配置 feeds，再对源码树及所有已更新 feeds 中的非内核软件包 Makefile 推进数字型 `PKG_RELEASE`（采用上游原 release + 本次 GitHub Actions run number），确保已选入固件的软件包即使上游只改变 feed/构建配方、没有改变 `PKG_VERSION`，也能在 APK 更新列表中体现本次构建版本。该操作不降级上游 release；明确排除 kernel/kmod、toolchain、bootloader、firmware 和 base-files，避免内核 ABI、启动链和系统身份被错误滚动。软件包源码版本仍以当前稳定源码及稳定 feeds 实际提供的版本为准。
+- **PassWall 核心组件**：PLUS 明确启用并编译 `xray-core` 与 `sing-box`，与 PassWall 主程序、中文语言包和其余运行依赖一起更新；每次构建记录 PassWall feed SHA。中文语言包的 `PKG_PO_VERSION` 与主程序版本及 release 同步。
 - **滚动 APK 版本号**：APK 只根据包版本号判断是否升级，Git Commit 改变并不自动代表 APK 版本变大。每次 PLUS 构建使用递增的 GitHub Actions run number 更新 PassWall 主程序及依赖包的 `PKG_RELEASE`；同时将 `luci-i18n-passwall-zh-cn` 的 `PKG_PO_VERSION` 设为与主程序一致的 `PKG_VERSION-rPKG_RELEASE`，避免中文语言包因版本号不变而一直留在升级列表。
 - **PURE / PLUS 一致执行基础软件包更新**：PURE 和 PLUS 都更新 ImmortalWrt 25.12 稳定软件源并生成各自签名 APK 软件源；PURE 保持不预装 PassWall，PLUS 额外滚动更新 PassWall 主程序、中文语言包及运行依赖。两个版本均不得引入 PassWall2。
 - **版本可追溯**：每次构建将官方 `packages` / `luci` 稳定 feed、PassWall 主程序 Commit、PassWall 依赖 feed Commit 和滚动 release 号写入 `Packages-*.txt`；PURE / PLUS 都记录基础 feed，PLUS 额外记录 PassWall 组件与依赖。Release 对应记录用于核查本次构建所用版本。
