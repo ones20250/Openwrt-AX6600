@@ -165,9 +165,10 @@ jobs:
           # PLUS 每次构建滚动跟进 PassWall 依赖 feed 默认分支最新提交（xray/sing-box 等）。
           # 实际解析到的完整 commit 会在 Custom Packages 阶段写入 Packages 版本记录；
           # LuCI 插件本体由 Packages.sh 单独拉取，避免同名包双重定义。
-          if [[ "$WRT_PROFILE" == "PLUS" ]]; then
-            echo "src-git passwall_packages https://github.com/Openwrt-Passwall/openwrt-passwall-packages" >> feeds.conf.default
-          fi
+          # Both profiles publish the rolling PassWall runtime packages in their
+          # signed APK repositories. PURE marks PassWall packages as m (not preinstalled);
+          # PLUS overrides them to y in GENERAL_AX6600_PLUS.txt.
+          echo "src-git passwall_packages https://github.com/Openwrt-Passwall/openwrt-passwall-packages" >> feeds.conf.default
 
       - name: Fix QCA8081 Port Clocks
         run: |
@@ -279,13 +280,11 @@ jobs:
           done
 
           $GITHUB_WORKSPACE/Scripts/Packages.sh
-          if [[ "$WRT_PROFILE" == "PLUS" ]]; then
-            if [[ ! -d ../feeds/passwall_packages/.git ]]; then
-              echo "::error::PLUS requires the rolling PassWall runtime dependency feed."
-              exit 1
-            fi
-            echo "passwall_packages(feed) Openwrt-Passwall/openwrt-passwall-packages $(git -C ../feeds/passwall_packages rev-parse HEAD)" >> "$GITHUB_WORKSPACE/package-versions.txt"
+          if [[ ! -d ../feeds/passwall_packages/.git ]]; then
+            echo "::error::Both PURE and PLUS require the rolling PassWall runtime dependency feed."
+            exit 1
           fi
+          echo "passwall_packages(feed) Openwrt-Passwall/openwrt-passwall-packages $(git -C ../feeds/passwall_packages rev-parse HEAD)" >> "$GITHUB_WORKSPACE/package-versions.txt"
           if [ -s "$GITHUB_WORKSPACE/package-versions.txt" ]; then
             {
               echo 'WRT_PKG_INFO<<EOF'
