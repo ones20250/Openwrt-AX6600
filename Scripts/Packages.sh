@@ -232,3 +232,70 @@ UPDATE_VERSION() {
 
 #UPDATE_VERSION "软件包名" "测试版，true，可选，默认为否"
 #UPDATE_VERSION "sing-box"
+
+
+# Every rolling build must advance package revisions for all non-kernel package
+# recipes from the checked-out source tree and refreshed feeds. This makes APK
+# upgrades visible even when upstream changed a recipe/feed commit without
+# changing PKG_VERSION. Kernel/kmod, toolchain, bootloader, firmware and
+# base-files recipes are deliberately excluded to protect kernel ABI and
+# boot/system identity. Source versions still come from the selected stable
+# branch/feed; this step never substitutes development/SNAPSHOT sources.
+ROLLING_PACKAGE_RELEASE="${GITHUB_RUN_NUMBER:-}"
+if [[ ! "$ROLLING_PACKAGE_RELEASE" =~ ^[1-9][0-9]*$ ]]; then
+	echo "::error::GITHUB_RUN_NUMBER is missing/invalid; cannot roll package revisions."
+	exit 1
+fi
+ROLLING_RELEASE_REPORT="$GITHUB_WORKSPACE/package-release-rollover.txt"
+: > "$ROLLING_RELEASE_REPORT"
+python3 - "$ROLLING_PACKAGE_RELEASE" "$PWD" ../feeds <<'PY'
+import pathlib, re, sys
+run = int(sys.argv[1])
+roots = [("source-package-tree", pathlib.Path(sys.argv[2])),
+         ("updated-feeds", pathlib.Path(sys.argv[3]))]
+excluded = {"kernel", "toolchain", "boot", "firmware", "base-files"}
+pattern = re.compile(r"^(\\s*PKG_RELEASE\\s*:?=\\s*)([0-9]+)(\\s*(?:#.*)?)$")
+total_files = total_revisions = 0
+for label, root in roots:
+    if not root.is_dir():
+        raise SystemExit(f"Required package tree is missing: {root}")
+    changed_files = changed_revisions = 0
+    for makefile in root.rglob("Makefile"):
+        parts = set(makefile.parts)
+        if ".git" in parts or parts.intersection(excluded):
+            continue
+        try:
+            lines = makefile.read_text(errors="replace").splitlines()
+        except OSError as exc:
+            raise SystemExit(f"Cannot read {makefile}: {exc}")
+        changed = False
+        for i, line in enumerate(lines):
+            match = pattern.match(line)
+            if not match:
+                continue
+            # Add the monotonically increasing Actions run number to the
+            # upstream numeric release; never downgrade a high upstream value.
+            next_release = int(match.group(2)) + run
+            lines[i] = f"{match.group(1)}{next_release}{match.group(3)}"
+            changed = True
+            changed_revisions += 1
+        if changed:
+            makefile.write_text("\\n".join(lines) + "\\n")
+            changed_files += 1
+    print(f"{label}: {changed_files} Makefiles, {changed_revisions} PKG_RELEASE entries advanced by run {run}")
+    total_files += changed_files
+    total_revisions += changed_revisions
+    with open(sys.argv[2] + "/../../package-release-rollover.txt", "a") as report:
+        report.write(f"{label}: {changed_files} Makefiles, {changed_revisions} PKG_RELEASE entries\\n")
+if total_revisions == 0:
+    raise SystemExit("No numeric PKG_RELEASE entries were advanced; refusing an unversioned rolling build.")
+print(f"TOTAL: {total_files} Makefiles, {total_revisions} package release entries")
+PY
+if [[ ! -s "$ROLLING_RELEASE_REPORT" ]]; then
+	echo "::error::Package release rollover report was not generated."
+	exit 1
+fi
+cat "$ROLLING_RELEASE_REPORT"
+if [ -n "$GITHUB_WORKSPACE" ]; then
+	cat "$ROLLING_RELEASE_REPORT" >> "$GITHUB_WORKSPACE/package-versions.txt"
+fi
