@@ -970,31 +970,33 @@ jobs:
           fi
           if [[ "$WRT_PROFILE" == "PLUS" ]]; then
             for PKG in luci-app-passwall luci-i18n-passwall-zh-cn; do
-              mapfile -t PASSWALL_APKS < <(find "$SRC" -type f -name "$PKG-*.apk" | sort)
-              if (( ${#PASSWALL_APKS[@]} == 0 )); then
-                echo "::error::Published APK repository is missing $PKG; refusing to release PLUS firmware."
+              EXPECTED_VERSION="$([[ "$PKG" == "luci-app-passwall" ]] && echo "$PASSWALL_APP_VERSION" || echo "$PASSWALL_LANG_VERSION")"
+              EXPECTED_APK="$PKG-$EXPECTED_VERSION.apk"
+              mapfile -t PASSWALL_APKS < <(find "$SRC" -type f -name "$EXPECTED_APK" | sort)
+              if (( ${#PASSWALL_APKS[@]} != 1 )); then
+                echo "::error::Expected exactly one $EXPECTED_APK in the built APK feed; found ${#PASSWALL_APKS[@]}."
+                find "$SRC" -type f -name "$PKG-*.apk" -printf '%P\\n' | sort || true
                 exit 1
               fi
-              FOUND_PUBLISHED_VERSION=false
-              for APK_FILE in "${PASSWALL_APKS[@]}"; do
-                PKGINFO=$(tar -xOf "$APK_FILE" .PKGINFO 2>/dev/null || true)
-                # APK .PKGINFO whitespace is not guaranteed to use exactly " = ".
-                # Normalize both sides of '=' before comparing package identity/version.
-                APK_NAME=$(awk -F'=' '$1 ~ /^[[:space:]]*pkgname[[:space:]]*$/ {gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit}' <<< "$PKGINFO")
-                APK_VERSION=$(awk -F'=' '$1 ~ /^[[:space:]]*pkgver[[:space:]]*$/ {gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit}' <<< "$PKGINFO")
-                EXPECTED_VERSION="$([[ "$PKG" == "luci-app-passwall" ]] && echo "$PASSWALL_APP_VERSION" || echo "$PASSWALL_LANG_VERSION")"
-                if [[ "$APK_NAME" == "$PKG" && "$APK_VERSION" == "$EXPECTED_VERSION" ]]; then
-                  RELATIVE_APK="${APK_FILE#"$SRC"/}"
-                  echo "Checking published PassWall APK: $RELATIVE_APK ($APK_VERSION)"
-                  gh api "repos/$GITHUB_REPOSITORY/contents/$WRT_TAG/$RELATIVE_APK?ref=$WRT_FEED_BRANCH" --jq '.sha' >/dev/null
-                  FOUND_PUBLISHED_VERSION=true
-                  break
-                fi
-              done
-              if [[ "$FOUND_PUBLISHED_VERSION" != true ]]; then
-                echo "::error::Published repository does not contain the exact built version $PKG."
+
+              APK_FILE="${PASSWALL_APKS[0]}"
+              RELATIVE_APK="${APK_FILE#"$SRC"/}"
+              LOCAL_BLOB_SHA=$(git hash-object "$APK_FILE")
+              FEED_PATH="$WRT_TAG/$RELATIVE_APK"
+              REMOTE_BLOB_SHA=$(gh api "repos/$GITHUB_REPOSITORY/contents/$FEED_PATH?ref=$WRT_FEED_BRANCH" --jq '.sha')
+
+              # APK v3 files are signed package archives, not plain tar files;
+              # .PKGINFO cannot reliably be extracted with tar -xOf. The package
+              # filename is generated from the same PKG_VERSION used by the
+              # manifest check above. Compare Git blob SHA to prove the exact
+              # verified build output was uploaded unchanged.
+              if [[ "$LOCAL_BLOB_SHA" != "$REMOTE_BLOB_SHA" ]]; then
+                echo "::error::Published $FEED_PATH differs from the locally built $EXPECTED_APK."
+                echo "Local blob:  $LOCAL_BLOB_SHA"
+                echo "Remote blob: $REMOTE_BLOB_SHA"
                 exit 1
               fi
+              echo "Verified published PassWall APK: $FEED_PATH ($EXPECTED_VERSION; blob $REMOTE_BLOB_SHA)"
             done
           fi
           echo "Signed APK repository published; all ${#PUBLISHED_INDEXES[@]} authenticated packages.adb indexes are present: $WRT_FEED_ROOT"
