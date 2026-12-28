@@ -628,8 +628,8 @@ jobs:
               # versions. Parse keys with POSIX whitespace handling and print the
               # values on mismatch so a real package/version issue is diagnosable.
               PKGINFO=$(tar -xOf "$APK_FILE" .PKGINFO 2>/dev/null || true)
-              APK_NAME=$(sed -nE 's/^[[:space:]]*pkgname[[:space:]]*=[[:space:]]*([^[:space:]]+)[[:space:]]*$/\\1/p' <<< "$PKGINFO" | head -n1 | tr -d '\\r')
-              APK_VERSION=$(sed -nE 's/^[[:space:]]*pkgver[[:space:]]*=[[:space:]]*([^[:space:]]+)[[:space:]]*$/\\1/p' <<< "$PKGINFO" | head -n1 | tr -d '\\r')
+              APK_NAME=$(sed -nE 's/^[[:space:]]*pkgname[[:space:]]*=[[:space:]]*([^[:space:]]+)[[:space:]]*$/\1/p' <<< "$PKGINFO" | head -n1 | tr -d '\r')
+              APK_VERSION=$(sed -nE 's/^[[:space:]]*pkgver[[:space:]]*=[[:space:]]*([^[:space:]]+)[[:space:]]*$/\1/p' <<< "$PKGINFO" | head -n1 | tr -d '\r')
               if [[ "$APK_NAME" == "$PKG" && "$APK_VERSION" == "$MANIFEST_VERSION" ]]; then
                 echo "[PASS] $PKG version $APK_VERSION is both installed in firmware and built as an APK: $APK_FILE"
                 MATCHED=true
@@ -645,11 +645,11 @@ jobs:
               echo "::error::APK metadata mismatch for $PKG: manifest=$MANIFEST_VERSION; candidates:"
               for APK_FILE in "${APK_FILES[@]}"; do
                 PKGINFO=$(tar -xOf "$APK_FILE" .PKGINFO 2>/dev/null || true)
-                APK_NAME=$(sed -nE 's/^[[:space:]]*pkgname[[:space:]]*=[[:space:]]*(.*)$/\\1/p' <<< "$PKGINFO" | head -n1 | tr -d '\\r')
-                APK_VERSION=$(sed -nE 's/^[[:space:]]*pkgver[[:space:]]*=[[:space:]]*(.*)$/\\1/p' <<< "$PKGINFO" | head -n1 | tr -d '\\r')
+                APK_NAME=$(sed -nE 's/^[[:space:]]*pkgname[[:space:]]*=[[:space:]]*(.*)$/\1/p' <<< "$PKGINFO" | head -n1 | tr -d '\r')
+                APK_VERSION=$(sed -nE 's/^[[:space:]]*pkgver[[:space:]]*=[[:space:]]*(.*)$/\1/p' <<< "$PKGINFO" | head -n1 | tr -d '\r')
                 echo "  file=$APK_FILE pkgname=[$APK_NAME] pkgver=[$APK_VERSION]"
               done
-              printf '%s\\n' "${APK_FILES[@]}"
+              printf '%s\n' "${APK_FILES[@]}"
               exit 1
             fi
           done
@@ -708,7 +708,7 @@ jobs:
 
             # Preserve this build's signed package repositories before cleanup.
             WRT_ARCH=$(sed -n 's/^CONFIG_TARGET_ARCH_PACKAGES="\([^"]*\)"/\1/p' .config | head -n 1)
-            WRT_SUBTARGET=$(sed -n "s/^CONFIG_TARGET_${WRT_TARGET}_\\([A-Za-z0-9_]*\\)=y$/\\1/p" .config | head -n 1)
+            WRT_SUBTARGET=$(sed -n "s/^CONFIG_TARGET_${WRT_TARGET}_\\([A-Za-z0-9_]*\\)=y$/\1/p" .config | head -n 1)
             if [[ -z "$WRT_ARCH" || -z "$WRT_SUBTARGET" ]]; then
               echo "::error::Could not determine target package architecture/subtarget."
               exit 1
