@@ -218,10 +218,10 @@ Releases 页面每个版本包含以下文件（PURE 与 PLUS 分开发布，Rel
 PURE 固件不预装 PassWall，但会在同一次构建的签名 APK 软件源中发布 PassWall 主程序、简体中文语言包和运行依赖。刷入 PURE 后先执行 `apk update`，再通过 LuCI「系统 → 软件包」安装 `luci-app-passwall` 与 `luci-i18n-passwall-zh-cn`；也可以通过 SSH 执行：
 
 ```sh
-apk add luci-app-passwall luci-i18n-passwall-zh-cn
+apk add luci-app-passwall luci-i18n-passwall-zh-cn xray-core sing-box v2ray-geoip v2ray-geosite
 ```
 
-APK 会按依赖关系安装所需运行组件。必须使用该 PURE Release 对应的 APK 软件源，不要混用其他构建批次的软件源。
+命令中同时安装 Xray、sing-box 和 GeoIP / Geosite 数据包，确保代理核心与分流数据完整。必须使用该 PURE Release 对应的 APK 软件源，不要混用其他构建批次的软件源。
 
 ### PLUS 版使用提示
 
