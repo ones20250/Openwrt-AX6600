@@ -261,6 +261,8 @@ jobs:
 
 
       - name: Custom Packages
+        env:
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
         run: |
           cd ./wrt/package/
 
@@ -601,6 +603,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          cd ./wrt/
+          echo "Firmware build output root: $PWD"
           mapfile -t MANIFESTS < <(find ./bin/targets -type f -name '*.manifest' | sort)
           if (( ${#MANIFESTS[@]} == 0 )); then
             echo "::error::No firmware manifest found after compilation."
