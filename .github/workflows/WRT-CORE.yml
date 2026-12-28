@@ -866,7 +866,6 @@ jobs:
                   exit 1
                 fi
                 echo "[PASS] Signed runtime repository offers $PKG $EXPECTED_VERSION."
-              done
             done
             if [[ "$WRT_PROFILE" == "PLUS" ]]; then
               # The PLUS image already contains the same versions as its signed feed.
