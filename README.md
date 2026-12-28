@@ -186,31 +186,42 @@ Releases 页面每个版本包含以下文件（PURE 与 PLUS 分开发布，Rel
 
 ## 🧱 构建机制（PURE / PLUS 如何隔离）
 
-- 两个版本由工作流参数 `WRT_PROFILE` 区分，所有 Plus 版逻辑（额外配置、feed、插件克隆）均由该条件隔离，**纯净版产物不受 Plus 版任何改动影响**。
-- PLUS 版 PassWall 插件本体由 `Scripts/Packages.sh` 从固定 commit 克隆到 `package/`；xray、sing-box 等依赖由 `passwall_packages` feed 提供。该 feed 仅参与编译，不作为设备运行期 APK 软件源，避免引入未经签名的第三方 APK 索引。
+- `QCA-ALL` 使用 `PROFILE: [PURE, PLUS]` 矩阵分别构建两个版本；每次全量构建必须分别完成 PURE、PLUS 的固件、Release 和独立签名 APK 软件源。
+- PassWall（一代）插件本体由 `Scripts/Packages.sh` 在 PURE / PLUS 两个 profile 中同步滚动更新并克隆到 `package/`；Xray、sing-box、GeoIP、Geosite 等运行依赖由滚动 `passwall_packages` feed 提供，最终 APK 发布到项目自己的签名软件源。
+- PURE 将 PassWall 主程序、简体中文语言包及运行依赖设为 `m`：固件不预装，但配套签名 APK 软件源必须提供完整安装包；PLUS 将这些组件设为 `y` 并预装。
 - Plus 版配置 `Config/GENERAL_AX6600_PLUS.txt` 追加在通用配置之后，按 kconfig 规则覆盖纯净版关闭的选项（如 Docker 所需内核模块、`dnsmasq-full`）。
 - 编译缓存（ccache / 工具链）与版本无关，PURE 与 PLUS 共享同一份，不额外占用缓存配额。
 
 ### 软件包与 PassWall 滚动更新规则
 
 - **每次构建前更新软件源**：执行 `./scripts/feeds update -a`，同步当前配置分支可用的最新软件包元数据；ImmortalWrt 核心源码仍固定在审核通过的稳定 Commit，官方 packages / luci feed 跟随 `openwrt-25.12` 稳定分支最新提交，不混入 master / SNAPSHOT。
-- **PLUS 的 PassWall 主程序滚动更新**：每次构建从 `Openwrt-Passwall/openwrt-passwall` 默认分支解析最新完整 Commit，再拉取编译；不再长期固定旧 Commit。
-- **PassWall 运行依赖同步更新**：每次 PLUS 构建同步 `Openwrt-Passwall/openwrt-passwall-packages` 默认分支最新 feed，覆盖 Xray、sing-box 等依赖包；依赖由 feed 元数据和 Kconfig 在 `make defconfig` 阶段解析，必须随主程序一起检查和构建，不能只更新 LuCI 主程序。
+- **PURE / PLUS 的 PassWall 主程序滚动更新**：每次构建从 `Openwrt-Passwall/openwrt-passwall` 默认分支解析最新完整 Commit，再拉取编译；不再长期固定旧 Commit。
+- **PassWall 运行依赖同步更新**：每次 PURE / PLUS 构建同步 `Openwrt-Passwall/openwrt-passwall-packages` 默认分支最新 feed，覆盖 Xray、sing-box 等依赖包；依赖由 feed 元数据和 Kconfig 在 `make defconfig` 阶段解析，必须随主程序一起检查和构建，不能只更新 LuCI 主程序。
 - **全量软件包滚动版本**：每次 PURE / PLUS 构建都先更新全部已配置 feeds，再对源码树及所有已更新 feeds 中的非内核软件包 Makefile 推进数字型 `PKG_RELEASE`（采用上游原 release + 本次 GitHub Actions run number），确保已选入固件的软件包即使上游只改变 feed/构建配方、没有改变 `PKG_VERSION`，也能在 APK 更新列表中体现本次构建版本。该操作不降级上游 release；明确排除 kernel/kmod、toolchain、bootloader、firmware 和 base-files，避免内核 ABI、启动链和系统身份被错误滚动。软件包源码版本仍以当前稳定源码及稳定 feeds 实际提供的版本为准。
-- **PassWall 核心组件与分流数据**：PLUS 明确启用并编译 `xray-core`、`sing-box`、`v2ray-geoip` 和 `v2ray-geosite`。后两者分别安装 `geoip.dat`、`geosite.dat` 到 `/usr/share/v2ray/`；PassWall 启动时会将它们链接到 `/tmp/etc/passwall_tmp/geodata/`。Xray / sing-box 分流总节点缺少任一 Geo 数据文件都会启动失败，因此构建验收必须确认两个数据包均进入固件 manifest、对应 APK 生成并发布到签名软件源。每次构建记录 PassWall feed SHA。中文语言包的 `PKG_PO_VERSION` 与主程序版本及 release 同步。
-- **滚动 APK 版本号**：APK 只根据包版本号判断是否升级，Git Commit 改变并不自动代表 APK 版本变大。每次 PLUS 构建使用递增的 GitHub Actions run number 更新 PassWall 主程序及依赖包的 `PKG_RELEASE`；同时将 `luci-i18n-passwall-zh-cn` 的 `PKG_PO_VERSION` 设为与主程序一致的 `PKG_VERSION-rPKG_RELEASE`，避免中文语言包因版本号不变而一直留在升级列表。
-- **PURE / PLUS 一致执行基础软件包更新**：PURE 和 PLUS 都更新 ImmortalWrt 25.12 稳定软件源并生成各自签名 APK 软件源；PURE 保持不预装 PassWall，PLUS 额外滚动更新 PassWall 主程序、中文语言包及运行依赖。两个版本均不得引入 PassWall2。
-- **版本可追溯**：每次构建将官方 `packages` / `luci` 稳定 feed、PassWall 主程序 Commit、PassWall 依赖 feed Commit 和滚动 release 号写入 `Packages-*.txt`；PURE / PLUS 都记录基础 feed，PLUS 额外记录 PassWall 组件与依赖。Release 对应记录用于核查本次构建所用版本。
-- **构建验收**：PLUS 必须验证最终固件 manifest、中文语言包 APK 文件及版本完全一致，并通过签名软件源的 `apk policy` 确认该版本确实存在；发布后还要核对远程 APK 软件源中对应 APK 文件存在。PURE / PLUS 均须通过实际 APK 索引签名验证；依赖缺失、ABI 不兼容、语言包未生成或索引缺包时禁止发布。
+- **PassWall 核心组件与分流数据**：PURE 将运行依赖编译为可手动安装的 APK，PLUS 将其预装；两个版本均构建 `xray-core`、`sing-box`、`v2ray-geoip` 和 `v2ray-geosite`。后两者分别安装 `geoip.dat`、`geosite.dat` 到 `/usr/share/v2ray/`；PassWall 启动时会将它们链接到 `/tmp/etc/passwall_tmp/geodata/`。Xray / sing-box 分流总节点缺少任一 Geo 数据文件都会启动失败，因此构建验收必须确认两个数据包均进入固件 manifest、对应 APK 生成并发布到签名软件源。每次构建记录 PassWall feed SHA。中文语言包的 `PKG_PO_VERSION` 与主程序版本及 release 同步。
+- **滚动 APK 版本号**：APK 只根据包版本号判断是否升级，Git Commit 改变并不自动代表 APK 版本变大。每次 PURE / PLUS 构建使用递增的 GitHub Actions run number 更新 PassWall 主程序及依赖包的 `PKG_RELEASE`；同时将 `luci-i18n-passwall-zh-cn` 的 `PKG_PO_VERSION` 设为与主程序一致的 `PKG_VERSION-rPKG_RELEASE`，避免中文语言包因版本号不变而一直留在升级列表。
+- **PURE / PLUS 一致执行基础软件包更新**：PURE 和 PLUS 都更新 ImmortalWrt 25.12 稳定软件源并生成各自签名 APK 软件源；PURE 不预装 PassWall，但其签名软件源提供 PassWall 主程序、中文语言包及运行依赖供手动安装；PLUS 将这些组件预装。两个版本均不得引入 PassWall2。
+- **版本可追溯**：每次构建将官方 `packages` / `luci` 稳定 feed、PassWall 主程序 Commit、PassWall 依赖 feed Commit 和滚动 release 号写入 `Packages-*.txt`；PURE / PLUS 均记录这些版本信息。Release 对应记录用于核查本次构建所用版本。
+- **构建验收**：PURE 必须验证 PassWall 六个 APK（主程序、中文语言包、Xray、sing-box、GeoIP、Geosite）均生成、进入签名软件源并可由 `apk policy` 查到，同时确认这些包未预装进 PURE manifest；PLUS 还须验证六个包均进入固件 manifest。两个版本都要核对远程 APK 文件与本地构建产物 SHA 一致；依赖缺失、ABI 不兼容、语言包未生成或索引缺包时禁止发布。
 
 ### 版本与验证建议
 
-- `PURE`：推荐作为日常稳定版，保持当前轻量配置。
-- `PLUS`：Plus 版会额外集成 PassWall（一代）、AdGuard Home、DDNS、ttyd、UPnP、WireGuard 管理、分区扩容和网络唤醒等组件，固件体积和运行资源占用高于纯净版。
+- `PURE`：推荐作为日常稳定版；不预装 PassWall，但可从该 PURE Release 对应的签名 APK 软件源手动安装 PassWall（一代）、简体中文语言包及运行依赖。
+- `PLUS`：预装 PassWall（一代）、简体中文语言包及代理运行依赖，并集成 AdGuard Home、DDNS、ttyd、UPnP、WireGuard 管理、分区扩容和网络唤醒等组件；不包含 PassWall2。
 - 手动测试时可在 `WRT-TEST` 工作流选择 `PROFILE=PURE` 或 `PROFILE=PLUS`；建议 Plus 版发布前至少先用 `TEST=true` 生成最终 `.config`，再用完整编译确认上游插件依赖没有变化。
-- Release 会额外上传 `Packages-*.txt` 记录 Plus 版外部插件仓库、分支和 commit，方便排查 OpenClash / PassWall2 上游变更导致的编译问题。
+- PURE / PLUS 的 Release 均上传 `Packages-*.txt`，记录 PassWall 插件和运行依赖的提交及滚动版本，便于排查软件源问题。
 
 > ⚠️ Plus 版依赖外部插件仓库和上游 feeds，若上游调整包名或依赖，可能需要同步更新 `Config/GENERAL_AX6600_PLUS.txt`。
+
+### PURE 版手动安装 PassWall
+
+PURE 固件不预装 PassWall，但会在同一次构建的签名 APK 软件源中发布 PassWall 主程序、简体中文语言包和运行依赖。刷入 PURE 后先执行 `apk update`，再通过 LuCI「系统 → 软件包」安装 `luci-app-passwall` 与 `luci-i18n-passwall-zh-cn`；也可以通过 SSH 执行：
+
+```sh
+apk add luci-app-passwall luci-i18n-passwall-zh-cn
+```
+
+APK 会按依赖关系安装所需运行组件。必须使用该 PURE Release 对应的 APK 软件源，不要混用其他构建批次的软件源。
 
 ### PLUS 版使用提示
 
