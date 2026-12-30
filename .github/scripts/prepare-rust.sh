@@ -9,6 +9,8 @@ RUST_VALUES="$RUST_FEED/rust-values.mk"
 RUST_MAKEFILE="$RUST_FEED/Makefile"
 CORE_RUST_VALUES="$PWD/include/rust-values.mk"
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=rust-toolchain-policy.sh
+source "$SCRIPT_DIR/rust-toolchain-policy.sh"
 REPORT_DIR="${GITHUB_WORKSPACE:-$PWD}/build-reports"
 mkdir -p "$REPORT_DIR"
 
@@ -16,8 +18,8 @@ if [ -f .config ] && grep -q '^CONFIG_KERNEL_RUST=y' .config; then
 	echo "CONFIG_KERNEL_RUST=y is prohibited for AX6600 kernel builds" >&2
 	exit 1
 fi
-if [ -f .config ] && grep -qE '^CONFIG_(BUILD_BINDGEN|USE_CBINDGEN|USE_CORROSION)=y' .config; then
-	echo "Unwanted Rust host tools (bindgen/cbindgen/corrosion) are prohibited for AX6600 builds" >&2
+if [ -f .config ] && grep -qE '^CONFIG_(BUILD_BINDGEN|USE_CBINDGEN|USE_CORROSION|MESA_RUST)=y' .config; then
+	echo "Unwanted Rust host tools or Mesa Rust (bindgen/cbindgen/corrosion/MESA_RUST) are prohibited for AX6600 builds" >&2
 	exit 1
 fi
 
@@ -58,64 +60,7 @@ fi
 
 if [ ! -f "$RUST_VALUES" ] || [ ! -f "$RUST_MAKEFILE" ]; then
 	if [ -f "$CORE_RUST_VALUES" ] && [ -f .config ]; then
-		MISSING_RUST_PKG=""
-		if grep -qE '^CONFIG_PACKAGE_shadowsocks-rust-[^=]+=(y|m)([[:space:]]|$)' .config; then
-			MISSING_RUST_PKG=$(grep -E '^CONFIG_PACKAGE_shadowsocks-rust-[^=]+=(y|m)([[:space:]]|$)' .config | head -n 1 | cut -d= -f1)
-		elif [ -f tmp/.packageinfo ]; then
-			MISSING_RUST_PKG=$(awk '
-				FNR == NR {
-					sub(/\r$/, "", $0)
-					if ($0 ~ /^#[[:space:]]*CONFIG_PACKAGE_[^=[:space:]]+/) {
-						s = $0
-						sub(/^#[[:space:]]*CONFIG_PACKAGE_/, "", s)
-						sub(/[[:space:]].*$/, "", s)
-						sub(/=.*$/, "", s)
-						delete selected[s]
-					} else if ($0 ~ /^CONFIG_PACKAGE_[^=]+=(y|m)([[:space:]]|$)/) {
-						s = $0
-						sub(/^CONFIG_PACKAGE_/, "", s)
-						sub(/=.*$/, "", s)
-						selected[s] = 1
-					} else if ($0 ~ /^CONFIG_PACKAGE_[^=]+=/) {
-						s = $0
-						sub(/^CONFIG_PACKAGE_/, "", s)
-						sub(/=.*$/, "", s)
-						delete selected[s]
-					}
-					next
-				}
-				/^Source-Makefile:/ {
-					has_rust = 0
-					delete cond_pkg
-				}
-				/^Build-Depends(\/host)?:/ {
-					n = split($0, toks, /[[:space:]]+/)
-					for (i = 2; i <= n; i++) {
-						tok = toks[i]
-						if (tok ~ /(^|:)(libstd-rust|rust\/host)$/) {
-							if (tok ~ /^\+?PACKAGE_[^:]+:/) {
-								dep = tok
-								sub(/^\+?PACKAGE_/, "", dep)
-								sub(/:.*$/, "", dep)
-								if (dep in selected) {
-									cond_pkg[dep] = 1
-								}
-							} else {
-								has_rust = 1
-							}
-						}
-					}
-				}
-				/^Package:[[:space:]]+/ {
-					pkg = $2
-					sub(/\r$/, "", pkg)
-					if ((has_rust || (pkg in cond_pkg)) && (pkg in selected)) {
-						print pkg
-						exit
-					}
-				}
-			' .config tmp/.packageinfo 2>/dev/null || true)
-		fi
+		MISSING_RUST_PKG=$(find_selected_rust_pkg .config tmp/.packageinfo)
 		if [ -n "$MISSING_RUST_PKG" ]; then
 			echo "Rust package ($MISSING_RUST_PKG) selected without CONFIG_USE_RUST_TOOLCHAIN=y and $RUST_VALUES is absent" >&2
 			exit 1

@@ -201,6 +201,7 @@ jobs:
         run: |
           cd ./wrt/
 
+          "$GITHUB_WORKSPACE/.github/scripts/filter-disabled-feeds.sh"
           ./scripts/feeds update -a
           ./scripts/feeds install -a
           # 额外强制安装缺失的 python 依赖
@@ -251,79 +252,10 @@ jobs:
           # 若 defconfig 传递选中了依赖 libstd-rust / rust/host 的非显式命名软件包，自动切换为主线预编译 Rust 工具链并重算依赖
           if [ -f include/rust-values.mk ] && [ ! -f feeds/packages/lang/rust/rust-values.mk ] && [ -f tmp/.packageinfo ] && [ -f .config ]; then
             if ! grep -q "^CONFIG_USE_RUST_TOOLCHAIN=y" .config; then
-              NEED_RUST_PKG=$(awk '
-                FNR == NR {
-                  sub(/\r$/, "", $0)
-                  if ($0 ~ /^CONFIG_PACKAGE_[^=]+=(y|m)([[:space:]]|$)/) {
-                    s = $0
-                    sub(/^CONFIG_PACKAGE_/, "", s)
-                    sub(/=.*$/, "", s)
-                    selected[s] = 1
-                  }
-                  next
-                }
-                /^Source-Makefile:/ {
-                  has_rust = 0
-                  delete cond_pkg
-                }
-                /^Build-Depends(\/host)?:/ {
-                  n = split($0, toks, /[[:space:]]+/)
-                  for (i = 2; i <= n; i++) {
-                    tok = toks[i]
-                    if (tok ~ /(^|:)(libstd-rust|rust\/host)$/) {
-                      if (tok ~ /^\+?PACKAGE_[^:]+:/) {
-                        dep = tok
-                        sub(/^\+?PACKAGE_/, "", dep)
-                        sub(/:.*$/, "", dep)
-                        if (dep in selected) {
-                          cond_pkg[dep] = 1
-                        }
-                      } else {
-                        has_rust = 1
-                      }
-                    }
-                  }
-                }
-                /^Package:[[:space:]]+/ {
-                  pkg = $2
-                  sub(/\r$/, "", pkg)
-                  if ((has_rust || (pkg in cond_pkg)) && (pkg in selected)) {
-                    print pkg
-                    exit
-                  }
-                }
-              ' .config tmp/.packageinfo || true)
+              NEED_RUST_PKG=$("$GITHUB_WORKSPACE/.github/scripts/rust-toolchain-policy.sh" find-rust-pkg .config tmp/.packageinfo || true)
               if [ -n "$NEED_RUST_PKG" ]; then
                 echo "检测到已选软件包 ($NEED_RUST_PKG) 依赖 Rust 工具链，自动启用预编译 Rust 工具链..."
-                sed -i \
-                  -e '/^CONFIG_RUST_TOOLCHAIN/d' \
-                  -e '/^# CONFIG_RUST_TOOLCHAIN.* is not set$/d' \
-                  -e '/^CONFIG_USE_RUST_/d' \
-                  -e '/^# CONFIG_USE_RUST_.* is not set$/d' \
-                  -e '/^CONFIG_RUST_PREFER_DYNAMIC/d' \
-                  -e '/^# CONFIG_RUST_PREFER_DYNAMIC is not set$/d' \
-                  -e '/^CONFIG_KERNEL_RUST/d' \
-                  -e '/^# CONFIG_KERNEL_RUST is not set$/d' \
-                  -e '/^CONFIG_BUILD_BINDGEN/d' \
-                  -e '/^# CONFIG_BUILD_BINDGEN is not set$/d' \
-                  -e '/^CONFIG_USE_CBINDGEN/d' \
-                  -e '/^# CONFIG_USE_CBINDGEN is not set$/d' \
-                  -e '/^CONFIG_USE_CORROSION/d' \
-                  -e '/^# CONFIG_USE_CORROSION is not set$/d' \
-                  .config
-                grep -q "^CONFIG_DEVEL=y" .config || printf 'CONFIG_DEVEL=y\n' >> .config
-                printf '%s\n' \
-                  'CONFIG_RUST_TOOLCHAINOPTS=y' \
-                  '# CONFIG_RUST_TOOLCHAIN_NONE is not set' \
-                  '# CONFIG_RUST_TOOLCHAIN_BUILD is not set' \
-                  'CONFIG_RUST_TOOLCHAIN_PREBUILT=y' \
-                  '# CONFIG_RUST_TOOLCHAIN_HOST is not set' \
-                  '# CONFIG_RUST_PREFER_DYNAMIC is not set' \
-                  '# CONFIG_KERNEL_RUST is not set' \
-                  '# CONFIG_BUILD_BINDGEN is not set' \
-                  '# CONFIG_USE_CBINDGEN is not set' \
-                  '# CONFIG_USE_CORROSION is not set' \
-                  >> .config
+                "$GITHUB_WORKSPACE/.github/scripts/rust-toolchain-policy.sh" apply-policy prebuilt .config
                 make defconfig -j$(nproc)
               fi
             fi
@@ -436,61 +368,21 @@ jobs:
             echo "::error::断言失败: 检测到 CONFIG_KERNEL_RUST=y，严禁向路由器内核引入 Rust 编译！"
             FAIL=1
           fi
-          if grep -qE "^CONFIG_(BUILD_BINDGEN|USE_CBINDGEN|USE_CORROSION)=y" .config; then
-            echo "::error::断言失败: 检测到无关 Rust 宿主工具 (bindgen/cbindgen/corrosion) 被启用！"
-            grep -E "^CONFIG_(BUILD_BINDGEN|USE_CBINDGEN|USE_CORROSION)=y" .config
+          if grep -qE "^CONFIG_(BUILD_BINDGEN|USE_CBINDGEN|USE_CORROSION|MESA_RUST)=y" .config; then
+            echo "::error::断言失败: 检测到无关 Rust 宿主工具或 Mesa Rust (bindgen/cbindgen/corrosion/MESA_RUST) 被启用！"
+            grep -E "^CONFIG_(BUILD_BINDGEN|USE_CBINDGEN|USE_CORROSION|MESA_RUST)=y" .config
+            FAIL=1
+          fi
+          if grep -qE "^CONFIG_(USE_LLVM_BUILD|RUST_TOOLCHAIN_BUILD)=y" .config; then
+            echo "::error::断言失败: 检测到源码自编译慢速工具链开关 (USE_LLVM_BUILD/RUST_TOOLCHAIN_BUILD) 被启用！"
+            grep -E "^CONFIG_(USE_LLVM_BUILD|RUST_TOOLCHAIN_BUILD)=y" .config
             FAIL=1
           fi
           if [ -f "include/rust-values.mk" ] && [ ! -f "feeds/packages/lang/rust/rust-values.mk" ]; then
             HAS_RUST_PKG=0
-            if grep -qE "^CONFIG_PACKAGE_shadowsocks-rust-[^=]+=(y|m)([[:space:]]|$)" .config; then
+            HAS_RUST_PKG_NAME=$("$GITHUB_WORKSPACE/.github/scripts/rust-toolchain-policy.sh" find-selected-rust-pkg .config tmp/.packageinfo || true)
+            if [ -n "$HAS_RUST_PKG_NAME" ]; then
               HAS_RUST_PKG=1
-            elif [ -f "tmp/.packageinfo" ]; then
-              HAS_RUST_PKG_NAME=$(awk '
-                FNR == NR {
-                  sub(/\r$/, "", $0)
-                  if ($0 ~ /^CONFIG_PACKAGE_[^=]+=(y|m)([[:space:]]|$)/) {
-                    s = $0
-                    sub(/^CONFIG_PACKAGE_/, "", s)
-                    sub(/=.*$/, "", s)
-                    selected[s] = 1
-                  }
-                  next
-                }
-                /^Source-Makefile:/ {
-                  has_rust = 0
-                  delete cond_pkg
-                }
-                /^Build-Depends(\/host)?:/ {
-                  n = split($0, toks, /[[:space:]]+/)
-                  for (i = 2; i <= n; i++) {
-                    tok = toks[i]
-                    if (tok ~ /(^|:)(libstd-rust|rust\/host)$/) {
-                      if (tok ~ /^\+?PACKAGE_[^:]+:/) {
-                        dep = tok
-                        sub(/^\+?PACKAGE_/, "", dep)
-                        sub(/:.*$/, "", dep)
-                        if (dep in selected) {
-                          cond_pkg[dep] = 1
-                        }
-                      } else {
-                        has_rust = 1
-                      }
-                    }
-                  }
-                }
-                /^Package:[[:space:]]+/ {
-                  pkg = $2
-                  sub(/\r$/, "", pkg)
-                  if ((has_rust || (pkg in cond_pkg)) && (pkg in selected)) {
-                    print pkg
-                    exit
-                  }
-                }
-              ' .config tmp/.packageinfo || true)
-              if [ -n "$HAS_RUST_PKG_NAME" ]; then
-                HAS_RUST_PKG=1
-              fi
             fi
 
             if [ "$HAS_RUST_PKG" -eq 1 ]; then

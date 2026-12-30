@@ -71,6 +71,9 @@ EOF
 for llvm_tool in clang opt llvm-dis llc llvm-strip; do
 	cat << 'EOF' > "$MOCK_LLVM/bin/$llvm_tool"
 #!/usr/bin/env bash
+if [ -n "${MOCK_CLANG_LOG:-}" ]; then
+	echo "$0 $*" >> "$MOCK_CLANG_LOG"
+fi
 prev=""
 for arg in "$@"; do
 	if [ "$arg" = "--version" ]; then
@@ -169,6 +172,7 @@ grep -Fxq "# CONFIG_KERNEL_RUST is not set" "$W1/.config"
 grep -Fxq "# CONFIG_BUILD_BINDGEN is not set" "$W1/.config"
 grep -Fxq "# CONFIG_USE_CBINDGEN is not set" "$W1/.config"
 grep -Fxq "# CONFIG_USE_CORROSION is not set" "$W1/.config"
+grep -Fxq "# CONFIG_MESA_RUST is not set" "$W1/.config"
 if grep -q "^CONFIG_USE_RUST_TOOLCHAIN=y" "$W1/.config"; then
 	echo "FAIL: PURE should not enable CONFIG_USE_RUST_TOOLCHAIN=y!" >&2
 	exit 1
@@ -211,6 +215,7 @@ grep -Fxq "# CONFIG_KERNEL_RUST is not set" "$W3/.config"
 grep -Fxq "# CONFIG_BUILD_BINDGEN is not set" "$W3/.config"
 grep -Fxq "# CONFIG_USE_CBINDGEN is not set" "$W3/.config"
 grep -Fxq "# CONFIG_USE_CORROSION is not set" "$W3/.config"
+grep -Fxq "# CONFIG_MESA_RUST is not set" "$W3/.config"
 grep -Fq "Core Rust toolchain: prebuilt (core-tree, static-libstd, kernel-rust=n)" "$W3/build-reports/host-toolchains.txt"
 
 # Simulate defconfig expansion in PLUS
@@ -283,12 +288,53 @@ EOF
 echo "$FALLBACK_SNIPPET" >> "$FALLBACK_SCRIPT"
 chmod +x "$FALLBACK_SCRIPT"
 
-MOCK_MAKE_LOG="$W6/make.log" PATH="$MOCK_BIN:$PATH" "$BASH_BIN" "$FALLBACK_SCRIPT" "$W6" >/dev/null
+MOCK_MAKE_LOG="$W6/make.log" GITHUB_WORKSPACE="$REPO_ROOT" PATH="$MOCK_BIN:$PATH" "$BASH_BIN" "$FALLBACK_SCRIPT" "$W6" >/dev/null
 grep -Fxq "CONFIG_RUST_TOOLCHAIN_PREBUILT=y" "$W6/.config"
 grep -Fxq "# CONFIG_RUST_PREFER_DYNAMIC is not set" "$W6/.config"
 grep -Fxq "# CONFIG_KERNEL_RUST is not set" "$W6/.config"
+grep -Fxq "# CONFIG_MESA_RUST is not set" "$W6/.config"
 grep -q "defconfig" "$W6/make.log"
 echo "PASS: Post-defconfig fallback caught ripgrep and re-ran defconfig with prebuilt Rust."
+
+echo "--- Test 6b: Post-defconfig fallback ignores ripgrep overridden to =n ---"
+W6B="$TMP_DIR/w6b"
+setup_core_tree "$W6B"
+mkdir -p "$W6B/tmp"
+cat << 'EOF' > "$W6B/.config"
+CONFIG_DEVEL=y
+CONFIG_PACKAGE_ripgrep=y
+CONFIG_PACKAGE_ripgrep=n
+CONFIG_RUST_TOOLCHAINOPTS=y
+CONFIG_RUST_TOOLCHAIN_NONE=y
+EOF
+cp "$W6/tmp/.packageinfo" "$W6B/tmp/.packageinfo"
+MOCK_MAKE_LOG="$W6B/make.log" GITHUB_WORKSPACE="$REPO_ROOT" PATH="$MOCK_BIN:$PATH" "$BASH_BIN" "$FALLBACK_SCRIPT" "$W6B" >/dev/null
+grep -Fxq "CONFIG_RUST_TOOLCHAIN_NONE=y" "$W6B/.config"
+if [ -f "$W6B/make.log" ]; then
+	echo "FAIL: Overridden ripgrep=n should not trigger post-defconfig Rust fallback!" >&2
+	exit 1
+fi
+echo "PASS: Post-defconfig fallback honors =n overrides in .config."
+
+echo "--- Test 6c: Post-defconfig fallback strips stale CONFIG_MESA_RUST=y ---"
+W6C="$TMP_DIR/w6c"
+setup_core_tree "$W6C"
+mkdir -p "$W6C/tmp"
+cat << 'EOF' > "$W6C/.config"
+CONFIG_DEVEL=y
+CONFIG_PACKAGE_ripgrep=y
+CONFIG_MESA_RUST=y
+CONFIG_RUST_TOOLCHAINOPTS=y
+CONFIG_RUST_TOOLCHAIN_NONE=y
+EOF
+cp "$W6/tmp/.packageinfo" "$W6C/tmp/.packageinfo"
+MOCK_MAKE_LOG="$W6C/make.log" GITHUB_WORKSPACE="$REPO_ROOT" PATH="$MOCK_BIN:$PATH" "$BASH_BIN" "$FALLBACK_SCRIPT" "$W6C" >/dev/null
+grep -Fxq "# CONFIG_MESA_RUST is not set" "$W6C/.config"
+if grep -q "^CONFIG_MESA_RUST=y" "$W6C/.config"; then
+	echo "FAIL: Fallback failed to clear stale CONFIG_MESA_RUST=y!" >&2
+	exit 1
+fi
+echo "PASS: Post-defconfig fallback forced # CONFIG_MESA_RUST is not set."
 
 # -----------------------------------------------------------------------------
 # Test 7: Extract # 7. Rust assertions from WRT-CORE.yml and run positive/negative matrix
@@ -320,11 +366,16 @@ run_assert_case() {
 	local name="$1"
 	local cfg="$2"
 	local expect="$3"
+	local pkginfo="${4:-}"
 	local dir="$TMP_DIR/assert_case"
 	setup_core_tree "$dir"
 	printf '%s\n' "$cfg" > "$dir/.config"
+	if [ -n "$pkginfo" ]; then
+		mkdir -p "$dir/tmp"
+		printf '%s\n' "$pkginfo" > "$dir/tmp/.packageinfo"
+	fi
 	set +e
-	"$BASH_BIN" "$ASSERT_SCRIPT" "$dir" > "$TMP_DIR/assert.log" 2>&1
+	GITHUB_WORKSPACE="$REPO_ROOT" "$BASH_BIN" "$ASSERT_SCRIPT" "$dir" > "$TMP_DIR/assert.log" 2>&1
 	local rc=$?
 	set -e
 	if [ "$rc" -ne "$expect" ]; then
@@ -372,6 +423,12 @@ CONFIG_USE_RUST_PREBUILT=y
 CONFIG_USE_CORROSION=y
 CONFIG_PACKAGE_shadowsocks-rust-sslocal=y" 1
 
+run_assert_case "7d4. Reject CONFIG_MESA_RUST=y" \
+"CONFIG_USE_RUST_TOOLCHAIN=y
+CONFIG_USE_RUST_PREBUILT=y
+CONFIG_MESA_RUST=y
+CONFIG_PACKAGE_shadowsocks-rust-sslocal=y" 1
+
 run_assert_case "7e. Reject Rust package without USE_RUST_TOOLCHAIN" \
 "CONFIG_PACKAGE_shadowsocks-rust-sslocal=y" 1
 
@@ -396,6 +453,46 @@ CONFIG_PACKAGE_shadowsocks-rust-sslocal=y" 0
 run_assert_case "7h. Reject USE_RUST_TOOLCHAIN=y on PURE without Rust packages" \
 "CONFIG_USE_RUST_TOOLCHAIN=y
 CONFIG_USE_RUST_PREBUILT=y" 1
+
+run_assert_case "7i1. Reject CONFIG_USE_LLVM_BUILD=y slow-build guard" \
+"CONFIG_USE_RUST_TOOLCHAIN=y
+CONFIG_USE_RUST_PREBUILT=y
+CONFIG_USE_LLVM_BUILD=y
+CONFIG_PACKAGE_shadowsocks-rust-sslocal=y" 1
+
+run_assert_case "7i2. Reject CONFIG_RUST_TOOLCHAIN_BUILD=y slow-build guard" \
+"CONFIG_USE_RUST_TOOLCHAIN=y
+CONFIG_USE_RUST_PREBUILT=y
+CONFIG_RUST_TOOLCHAIN_BUILD=y
+CONFIG_PACKAGE_shadowsocks-rust-sslocal=y" 1
+
+run_assert_case "7j. Overridden ripgrep=n in .config does not trip Rust requirement" \
+"CONFIG_DEVEL=y
+CONFIG_PACKAGE_ripgrep=y
+CONFIG_PACKAGE_ripgrep=n
+CONFIG_RUST_TOOLCHAINOPTS=y
+CONFIG_RUST_TOOLCHAIN_NONE=y" 0 \
+"Source-Makefile: feeds/packages/utils/ripgrep/Makefile
+Build-Depends: USE_RUST_TOOLCHAIN:libstd-rust !USE_RUST_TOOLCHAIN:rust/host
+Package: ripgrep"
+
+run_assert_case "7k. Overridden shadowsocks-rust=n in .config does not trip Rust requirement" \
+"CONFIG_DEVEL=y
+CONFIG_PACKAGE_shadowsocks-rust-sslocal=y
+# CONFIG_PACKAGE_shadowsocks-rust-sslocal is not set
+CONFIG_RUST_TOOLCHAINOPTS=y
+CONFIG_RUST_TOOLCHAIN_NONE=y" 0
+
+run_assert_case "7l. Overridden shadowsocks-rust=n plus selected ripgrep=y still requires Rust" \
+"CONFIG_DEVEL=y
+CONFIG_PACKAGE_shadowsocks-rust-sslocal=y
+CONFIG_PACKAGE_shadowsocks-rust-sslocal=n
+CONFIG_PACKAGE_ripgrep=y
+CONFIG_RUST_TOOLCHAINOPTS=y
+CONFIG_RUST_TOOLCHAIN_NONE=y" 1 \
+"Source-Makefile: feeds/packages/utils/ripgrep/Makefile
+Build-Depends: USE_RUST_TOOLCHAIN:libstd-rust !USE_RUST_TOOLCHAIN:rust/host
+Package: ripgrep"
 
 # -----------------------------------------------------------------------------
 # Test 8: Legacy feeds/packages/lang/rust tree backward compatibility
@@ -474,6 +571,24 @@ if [ "$RC9D" -eq 0 ]; then
 	echo "FAIL: prepare-rust.sh should fail when ripgrep=m is selected without USE_RUST_TOOLCHAIN!" >&2
 	exit 1
 fi
+
+W9E="$TMP_DIR/w9e"
+setup_core_tree "$W9E"
+printf 'CONFIG_USE_RUST_TOOLCHAIN=y\nCONFIG_MESA_RUST=y\n' > "$W9E/.config"
+set +e
+run_prepare_rust "$W9E" 2>/dev/null
+RC9E=$?
+set -e
+if [ "$RC9E" -eq 0 ]; then
+	echo "FAIL: prepare-rust.sh should fail when CONFIG_MESA_RUST=y!" >&2
+	exit 1
+fi
+
+W9F="$TMP_DIR/w9f"
+setup_core_tree "$W9F"
+printf 'CONFIG_PACKAGE_shadowsocks-rust-sslocal=y\nCONFIG_PACKAGE_shadowsocks-rust-sslocal=n\n' > "$W9F/.config"
+run_prepare_rust "$W9F" >/dev/null
+grep -Fq "Rust toolchain: disabled" "$W9F/build-reports/rust-toolchain.txt"
 echo "PASS: prepare-rust.sh defensive guards verified."
 
 # -----------------------------------------------------------------------------
@@ -510,7 +625,7 @@ Source-Makefile: feeds/packages/utils/ripgrep/Makefile
 Build-Depends/host: rust/host
 Package: ripgrep
 EOF
-MOCK_MAKE_LOG="$W10M/make.log" PATH="$MOCK_BIN:$PATH" "$BASH_BIN" "$FALLBACK_SCRIPT" "$W10M" >/dev/null
+MOCK_MAKE_LOG="$W10M/make.log" GITHUB_WORKSPACE="$REPO_ROOT" PATH="$MOCK_BIN:$PATH" "$BASH_BIN" "$FALLBACK_SCRIPT" "$W10M" >/dev/null
 grep -Fxq "CONFIG_RUST_TOOLCHAIN_PREBUILT=y" "$W10M/.config"
 echo "PASS: =m Rust packages and Build-Depends/host: rust/host handled cleanly."
 
@@ -540,7 +655,30 @@ cat "$REPO_ROOT/Config/IPQ60XX-WIFI-YES.txt" "$REPO_ROOT/Config/GENERAL_AX6600.t
 printf 'CONFIG_PACKAGE_foo+bar-rust=y\n' >> "$W11C/.config"
 run_prepare_host "$W11C"
 grep -Fxq "CONFIG_RUST_TOOLCHAIN_PREBUILT=y" "$W11C/.config"
-echo "PASS: Orphan _INCLUDE_, EXPERIMENTAL w/o DEVEL, and '+' package names handled safely."
+
+W11D="$TMP_DIR/w11d"
+setup_core_tree "$W11D"
+cat "$REPO_ROOT/Config/IPQ60XX-WIFI-YES.txt" "$REPO_ROOT/Config/GENERAL_AX6600.txt" > "$W11D/.config"
+printf 'CONFIG_PACKAGE_foo.rust=y\n' >> "$W11D/.config"
+run_prepare_host "$W11D"
+grep -Fxq "CONFIG_RUST_TOOLCHAIN_PREBUILT=y" "$W11D/.config"
+
+# Empty .config with non-empty .packageinfo must not trip awk FNR==NR dual-file bug
+W11E="$TMP_DIR/w11e"
+setup_core_tree "$W11E"
+mkdir -p "$W11E/tmp"
+: > "$W11E/.config"
+cat << 'EOF' > "$W11E/tmp/.packageinfo"
+Source-Makefile: feeds/packages/utils/ripgrep/Makefile
+Build-Depends: libstd-rust
+Package: ripgrep
+EOF
+EMPTY_MATCH=$("$BASH_BIN" "$REPO_ROOT/.github/scripts/rust-toolchain-policy.sh" find-rust-pkg "$W11E/.config" "$W11E/tmp/.packageinfo")
+if [ -n "$EMPTY_MATCH" ]; then
+	echo "FAIL: Empty .config falsely matched '$EMPTY_MATCH' in find-rust-pkg!" >&2
+	exit 1
+fi
+echo "PASS: Orphan _INCLUDE_, EXPERIMENTAL w/o DEVEL, '+', '.', and empty .config handled safely."
 
 # -----------------------------------------------------------------------------
 # Test 12: Multi-package Source-Makefile with conditional PACKAGE_<pkg>:libstd-rust
@@ -654,7 +792,7 @@ check_yaml_blocks() {
 			}
 
 			if (!in_block) {
-				if (stripped ~ /^run:[[:space:]]*[|>][0-9+-]*([[:space:]]*#.*)?$/) {
+				if (stripped ~ /^[A-Za-z0-9_.-]+:[[:space:]]*[|>][0-9+-]*([[:space:]]*#.*)?$/) {
 					in_block = 1
 					run_indent = indent
 					block_indent = -1
@@ -688,5 +826,41 @@ if check_yaml_blocks "$BAD_YAML" 2>/dev/null; then
 	exit 1
 fi
 echo "PASS: All workflow YAML block scalars maintain valid indentation."
+
+# -----------------------------------------------------------------------------
+# Test 15: Verify prepare-build-host.sh LLVM_SMOKE avoids predictable /tmp/wrt-bpf-smoke & cleans up
+# -----------------------------------------------------------------------------
+echo "--- Test 15: prepare-build-host.sh randomized LLVM_SMOKE & MESA_RUST override cleanup ---"
+W15="$TMP_DIR/w15"
+setup_core_tree "$W15"
+cat "$REPO_ROOT/Config/IPQ60XX-WIFI-YES.txt" "$REPO_ROOT/Config/GENERAL_AX6600.txt" "$REPO_ROOT/Config/GENERAL_AX6600_PLUS.txt" > "$W15/.config"
+printf 'CONFIG_MESA_RUST=y\n' >> "$W15/.config"
+CUSTOM_TMP15="$TMP_DIR/custom_tmp15"
+mkdir -p "$CUSTOM_TMP15"
+(
+	cd "$W15"
+	env -u RUNNER_TEMP TMPDIR="$CUSTOM_TMP15" MOCK_CLANG_LOG="$W15/clang.log" PATH="$MOCK_BIN:$PATH" GITHUB_WORKSPACE="$W15" "$BASH_BIN" "$PREPARE_HOST"
+) >/dev/null
+
+if grep -q "^CONFIG_MESA_RUST=y" "$W15/.config"; then
+	echo "FAIL: prepare-build-host.sh left stale CONFIG_MESA_RUST=y in .config!" >&2
+	exit 1
+fi
+grep -Fxq "# CONFIG_MESA_RUST is not set" "$W15/.config"
+if ! grep -Fq "$CUSTOM_TMP15/wrt-bpf-smoke." "$W15/clang.log"; then
+	echo "FAIL: prepare-build-host.sh did not run BPF smoke inside randomized $CUSTOM_TMP15/wrt-bpf-smoke.*!" >&2
+	cat "$W15/clang.log" >&2 || true
+	exit 1
+fi
+if [ -n "$(find "$CUSTOM_TMP15" -mindepth 1 2>/dev/null)" ]; then
+	echo "FAIL: prepare-build-host.sh left temporary LLVM_SMOKE files behind in $CUSTOM_TMP15!" >&2
+	find "$CUSTOM_TMP15" -mindepth 1 >&2
+	exit 1
+fi
+if grep -Fq '/tmp/wrt-bpf-smoke' "$PREPARE_HOST" || grep -Fq '${RUNNER_TEMP:-/tmp}/wrt-bpf-smoke' "$PREPARE_HOST"; then
+	echo "FAIL: prepare-build-host.sh still uses predictable wrt-bpf-smoke path!" >&2
+	exit 1
+fi
+echo "PASS: prepare-build-host.sh uses randomized temp dir, cleans up on exit, and strips CONFIG_MESA_RUST=y."
 
 echo "=== All Rust Toolchain Migration & Kernel Safety Guard Tests Passed! ==="
