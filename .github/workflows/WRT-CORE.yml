@@ -634,7 +634,22 @@ jobs:
             exit 1
           fi
           echo "AX6600 ImageBuilder profile verified: jdcloud_re-cs-02"
+
+          mapfile -t PROFILE_JSONS < <(find ./bin/targets/ -type f -name profiles.json | sort)
+          if (( ${#PROFILE_JSONS[@]} != 1 )); then
+            echo "::error::Expected exactly one generated profiles.json; found ${#PROFILE_JSONS[@]}."
+            printf '%s\\n' "${PROFILE_JSONS[@]}"
+            exit 1
+          fi
+          PROFILE_JSON="${PROFILE_JSONS[0]}"
+          jq -e '.profiles | to_entries | any(.key == "jdcloud_re-cs-02" or ((.value.supported_devices // []) | index("jdcloud,re-cs-02") != null))' "$PROFILE_JSON" >/dev/null || {
+            echo "::error::Generated profiles.json does not advertise JDCloud RE-CS-02 (jdcloud_re-cs-02)."
+            jq '.profiles' "$PROFILE_JSON"
+            exit 1
+          }
+          echo "ASU ImageBuilder metadata profile verified: jdcloud_re-cs-02"
           echo "ASU_IMAGEBUILDER_ARCHIVE=$IB_ARCHIVE" >> "$GITHUB_ENV"
+          echo "ASU_PROFILES_JSON=$PROFILE_JSON" >> "$GITHUB_ENV"
 
       - name: Validate PassWall APKs for PURE and PLUS
         if: env.WRT_TEST != 'true'
@@ -743,6 +758,9 @@ jobs:
           # Publish the exact ImageBuilder used by the dedicated AX6600 ASU worker.
           if [[ -n "${ASU_IMAGEBUILDER_ARCHIVE:-}" ]]; then
             cp -f "$ASU_IMAGEBUILDER_ARCHIVE" ./upload/
+          fi
+          if [[ -n "${ASU_PROFILES_JSON:-}" ]]; then
+            cp -f "$ASU_PROFILES_JSON" ./upload/asu-profiles.json
           fi
           if [ -s "$GITHUB_WORKSPACE/package-versions.txt" ]; then
             cp -f "$GITHUB_WORKSPACE/package-versions.txt" ./upload/Packages-"$WRT_CONFIG"-"$WRT_PROFILE"-"$WRT_INFO"-"$WRT_BRANCH"-"$WRT_DATE".txt
