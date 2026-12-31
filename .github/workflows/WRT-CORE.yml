@@ -609,6 +609,7 @@ jobs:
         run: |
           set -euo pipefail
           cd ./wrt/
+          make imagebuilder -j$(nproc) V=s 2>&1 | tee "$GITHUB_WORKSPACE/build-reports/asu-imagebuilder-build.log"
           mapfile -t IB_ARCHIVES < <(find ./bin/targets/ -maxdepth 1 -type f -name '*imagebuilder*Linux-x86_64.tar.zst' | sort)
           if (( ${#IB_ARCHIVES[@]} != 1 )); then
             echo "::error::Expected exactly one target-specific ImageBuilder archive; found ${#IB_ARCHIVES[@]}."
