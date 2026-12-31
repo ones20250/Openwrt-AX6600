@@ -343,7 +343,7 @@ jobs:
           # Build a matching, device-specific ImageBuilder for the dedicated AX6600 ASU.
           # Keep package repositories remote: the ImageBuilder must use this build's
           # immutable signed APK feeds, not a bundled/stale package snapshot.
-          printf 'CONFIG_IB=y\nCONFIG_IB_STANDALONE=n\n' >> .config
+          printf 'CONFIG_IB=y\nCONFIG_IB_STANDALONE=n\nCONFIG_JSON_OVERVIEW_IMAGE_INFO=y\n' >> .config
           make defconfig -j$(nproc)
           grep -q '^CONFIG_IB=y
           # Pin this firmware to its own immutable, signed APK repository.
