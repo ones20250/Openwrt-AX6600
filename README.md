@@ -76,6 +76,8 @@ Releases 页面每个版本包含以下文件（PURE 与 PLUS 分开发布，Rel
 | `源码作者-分支-pure/plus-设备型号-时间.bin` 等 | 固件本体；文件名带 `factory` 用于从原厂固件首次刷入，带 `sysupgrade` 用于 OpenWrt/ImmortalWrt 系统内升级 |
 | `Config-配置-版本-作者-分支-时间.txt` | 本次编译使用的完整 `.config`，便于复现构建或二次定制 |
 | `Packages-配置-版本-作者-分支-时间.txt` | PURE / PLUS 均记录 ImmortalWrt 核心 feeds、PassWall 主程序、运行依赖 feed 的 commit 与滚动 APK 版本号 |
+| `openwrt-imagebuilder-*.tar.zst` | 与本次固件同一源码、内核及 APK 配置生成的 ImageBuilder；构建时必须确认其自身 `make info` 包含 `jdcloud_re-cs-02`，供专用 ASU 服务使用 |
+| `asu-profiles.json` | 本次构建生成的设备元数据；必须包含 JDCloud RE-CS-02，缺失时阻止发布 |
 
 ---
 
@@ -212,6 +214,10 @@ Releases 页面每个版本包含以下文件（PURE 与 PLUS 分开发布，Rel
 - PURE / PLUS 的 Release 均上传 `Packages-*.txt`，记录 PassWall 插件和运行依赖的提交及滚动版本，便于排查软件源问题。
 
 > ⚠️ Plus 版依赖外部插件仓库和上游 feeds，若上游调整包名或依赖，可能需要同步更新 `Config/GENERAL_AX6600_PLUS.txt`。
+
+### 值守更新（ASU）
+
+AX6600 使用定制的 `ones20250/immortalwrt_ipq` 源码和独立签名 APK 软件源，不能仅凭公共 ASU 服务器支持 ImmortalWrt 25.12 就认定它支持本固件。每次正式构建必须额外生成并验证同源 ImageBuilder，且 ImageBuilder 自身的 Profile 列表和 `profiles.json` 均须包含 `jdcloud_re-cs-02`。专用 ASU 服务必须使用对应构建的 ImageBuilder、匹配的内核/kmod ABI 和该次 Release 的签名 APK 软件源；不得把设备伪装成其他型号，也不得回退到不含该 Profile 的公共服务器。
 
 ### PURE 版手动安装 PassWall
 
