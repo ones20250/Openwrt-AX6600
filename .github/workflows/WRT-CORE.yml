@@ -359,6 +359,11 @@ jobs:
             grep '^CONFIG_VERSION_REPO=' .config || true
             exit 1
           fi
+          # The second defconfig above can rewrite unrelated Kconfig symbols.
+          # Re-check ImageBuilder settings after the final Kconfig normalization.
+          grep -Fq 'CONFIG_IB=y' .config || { echo "::error::ImageBuilder support was dropped by final defconfig"; exit 1; }
+          grep -Fq '# CONFIG_IB_STANDALONE is not set' .config || { echo "::error::ImageBuilder remote signed APK mode was dropped by final defconfig"; exit 1; }
+          grep -Fq 'CONFIG_JSON_OVERVIEW_IMAGE_INFO=y' .config || { echo "::error::ImageBuilder profile metadata generation was dropped by final defconfig"; exit 1; }
           if ! grep -q '^CONFIG_SIGNED_PACKAGES=y$' .config; then
             echo "::error::Signed APK repository indexes are mandatory."
             exit 1
@@ -616,7 +621,7 @@ jobs:
           mapfile -t IB_ARCHIVES < <(find ./bin/targets/ -type f -name '*imagebuilder*Linux-x86_64.tar.zst' | sort)
           if (( ${#IB_ARCHIVES[@]} != 1 )); then
             echo "::error::Expected exactly one target-specific ImageBuilder archive; found ${#IB_ARCHIVES[@]}."
-            find ./bin/targets/ -type f -printf '%s\\n' | sort
+            find ./bin/targets/ -type f -printf '%p\\n' | sort
             exit 1
           fi
           IB_ARCHIVE="${IB_ARCHIVES[0]}"
