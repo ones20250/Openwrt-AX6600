@@ -339,7 +339,1679 @@ jobs:
           fi
 
           bash "$GITHUB_WORKSPACE/.github/scripts/prepare-kconfig-feeds.sh" "$GITHUB_WORKSPACE/wrt"
+
+          # Build a matching, device-specific ImageBuilder for the dedicated AX6600 ASU.
+          # Keep package repositories remote: the ImageBuilder must use this build's
+          # immutable signed APK feeds, not a bundled/stale package snapshot.
+          printf 'CONFIG_IB=y\nCONFIG_IB_STANDALONE=n\n' >> .config
           make defconfig -j$(nproc)
+          grep -q '^CONFIG_IB=y
+          # Pin this firmware to its own immutable, signed APK repository.
+          WRT_FEED_ROOT="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${WRT_FEED_BRANCH}/${WRT_TAG}"
+          sed -i '/^CONFIG_VERSION_REPO=/d' .config
+          printf 'CONFIG_VERSION_REPO="%s"\n' "$WRT_FEED_ROOT" >> .config
+          make defconfig -j$(nproc)
+          if ! grep -Fqx "CONFIG_VERSION_REPO=\"$WRT_FEED_ROOT\"" .config; then
+            echo "::error::Per-build APK repository URL was not retained by Kconfig."
+            grep '^CONFIG_VERSION_REPO=' .config || true
+            exit 1
+          fi
+          if ! grep -q '^CONFIG_SIGNED_PACKAGES=y$' .config; then
+            echo "::error::Signed APK repository indexes are mandatory."
+            exit 1
+          fi
+          if ! grep -q '^CONFIG_SIGN_EACH_PACKAGE=y$' .config; then
+            echo "::error::Individual APK package signatures are mandatory."
+            exit 1
+          fi
+          if ! grep -q '^CONFIG_PER_FEED_REPO=y$' .config; then
+            echo "::error::Separate per-feed APK repositories are mandatory."
+            exit 1
+          fi
+          if ! grep -q '^CONFIG_PACKAGE_openwrt-keyring=y$' .config; then
+            echo "::error::ImmortalWrt 25.12 APK release keyring must be installed in the firmware."
+            exit 1
+          fi
+          if grep -q '^CONFIG_BUILDBOT=y$' .config; then
+            echo "::error::BUILDBOT mode omits the local APK public key from the firmware."
+            exit 1
+          fi
+          echo "WRT_FEED_ROOT=$WRT_FEED_ROOT" >> "$GITHUB_ENV"
+
+          # Verify Kconfig retained the release metadata before any build work.
+          if ! grep -q '^CONFIG_VERSIONOPT=y$' .config; then
+            echo "::error::VERSIONOPT was not retained after defconfig; refusing to build."
+            exit 1
+          fi
+          if ! grep -q '^CONFIG_VERSION_NUMBER="25.12.2"$' .config; then
+            echo "::error::Stable version 25.12.2 was not retained after defconfig; refusing to build."
+            grep -E '^CONFIG_VERSION_(OPT|NUMBER)' .config || true
+            exit 1
+          fi
+
+          make clean -j$(nproc)
+
+          # Create a matching per-build ECDSA P-256 APK repository signing pair.
+          # base-files embeds public-key.pem in /etc/apk/keys; package/Makefile
+          # signs this build's packages.adb indexes with private-key.pem.
+          rm -f private-key.pem public-key.pem
+          openssl ecparam -name prime256v1 -genkey -noout -out private-key.pem
+          openssl pkey -in private-key.pem -pubout -out public-key.pem
+          chmod 0600 private-key.pem
+          chmod 0644 public-key.pem
+          openssl pkey -pubin -in public-key.pem -outform DER -out "$RUNNER_TEMP/apk-build-public.der"
+          openssl pkey -in private-key.pem -pubout -outform DER -out "$RUNNER_TEMP/apk-build-derived-public.der"
+          cmp "$RUNNER_TEMP/apk-build-public.der" "$RUNNER_TEMP/apk-build-derived-public.der"
+          echo "Generated and matched this build's APK repository signing key pair."
+
+          # Force both patched modem modules to rebuild; restored build caches must not
+          # let an old .built stamp bypass the compatibility patches.
+          make package/feeds/packages/fibocom-qmi-wwan/clean package/feeds/packages/quectel-qmi-wwan/clean
+
+          # Fail closed: never publish firmware whose actual OpenWrt/ImmortalWrt
+          VERSION_NUMBER=$(awk -F'"' '/^CONFIG_VERSION_NUMBER="/ { print $2; exit }' .config)
+          if [[ -z "$VERSION_NUMBER" || "$VERSION_NUMBER" =~ [Ss][Nn][Aa][Pp][Ss][Hh][Oo][Tt] ]]; then
+            echo "::error::Stable release required; CONFIG_VERSION_NUMBER is empty or SNAPSHOT ('$VERSION_NUMBER'). Refusing to build/publish development firmware."
+            exit 1
+          fi
+          if [[ ! "$VERSION_NUMBER" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "::error::Unrecognized stable release version '$VERSION_NUMBER'. Expected a numeric release such as 25.12.2."
+            exit 1
+          fi
+          echo "Stable release version accepted: $VERSION_NUMBER"
+
+          echo "=== 正在执行 .config 配置断言校验 ==="
+          FAIL=0
+
+          # 1. 检查 SONiC FullCone 是否入选
+          if ! grep -q "^CONFIG_PACKAGE_fullconenat-sonic=y" .config; then
+            echo "::error::断言失败: CONFIG_PACKAGE_fullconenat-sonic 未入选！"
+            FAIL=1
+          fi
+
+          # 2. 检查旧版 NSS 模块是否有残留
+          if grep -q "^CONFIG_PACKAGE_kmod-qca-nss-" .config; then
+            echo "::error::断言失败: 发现旧版 NSS 模块残留！"
+            grep "^CONFIG_PACKAGE_kmod-qca-nss-" .config
+            FAIL=1
+          fi
+
+          # 3. 检查旧版 FullCone 是否有残留冲突
+          if grep -q "^CONFIG_PACKAGE_kmod-nft-fullcone=y" .config; then
+            echo "::error::断言失败: 发现旧版 kmod-nft-fullcone 残留冲突！"
+            FAIL=1
+          fi
+
+          # 4. 检查 PPE 硬件流表与 LuCI 防火墙核心 (包含 firewall4 与目标机型)
+          if ! grep -q "^CONFIG_PACKAGE_kmod-nft-offload=y" .config; then
+            echo "::error::断言失败: CONFIG_PACKAGE_kmod-nft-offload 未入选！"
+            FAIL=1
+          fi
+          if ! grep -q "^CONFIG_PACKAGE_luci-app-firewall=y" .config; then
+            echo "::error::断言失败: CONFIG_PACKAGE_luci-app-firewall 未入选！"
+            FAIL=1
+          fi
+          if ! grep -q "^CONFIG_PACKAGE_firewall4=y" .config; then
+            echo "::error::断言失败: CONFIG_PACKAGE_firewall4 未入选！"
+            FAIL=1
+          fi
+          if ! grep -q "^CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_jdcloud_re-cs-02=y" .config; then
+            echo "::error::断言失败: 目标设备 CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_jdcloud_re-cs-02 未入选！"
+            FAIL=1
+          fi
+
+          # 5. 标准 OpenWrt APK/iptables-nft 兼容包与在线升级组件必须实际入选。
+          # firewall4 仍是默认防火墙；这些模块仅为 iptables-nft / 依赖它们的包提供兼容层。
+          for PKG in iptables-nft kmod-nf-ipt kmod-ipt-core kmod-nft-compat kmod-ipt-conntrack kmod-ipt-nat luci-app-attendedsysupgrade owut; do
+            if ! grep -q "^CONFIG_PACKAGE_${PKG}=y$" .config; then
+              echo "::error::标准组件未入选最终 .config: ${PKG}"
+              FAIL=1
+            fi
+          done
+
+          # SONiC FullCone 已取代旧式 FullCone 内核包；旧包与 SONiC 明确冲突，不得加入固件。
+          if grep -Eq '^CONFIG_PACKAGE_(kmod-nft-fullcone|kmod-ipt-fullconenat)=(y|m)$' .config; then
+            echo "::error::检测到与 SONiC FullCone 冲突的旧式 FullCone 内核包。"
+            grep -E '^CONFIG_PACKAGE_(kmod-nft-fullcone|kmod-ipt-fullconenat)=' .config
+            FAIL=1
+          fi
+
+          # 6. PLUS 核心插件入选断言 (当 WRT_PROFILE 为 PLUS 时)
+          if [[ "${WRT_PROFILE_UPPER:-${WRT_PROFILE}}" == "PLUS" ]]; then
+            echo "--- 检查 PLUS 核心插件意图一致性 ---"
+            for PKG in luci-app-passwall luci-i18n-passwall-zh-cn luci-app-adguardhome luci-app-wolultra luci-theme-argon; do
+              PKG_INTENT="CONFIG_PACKAGE_${PKG}=y"
+              if [[ -f .config.seed ]]; then
+                PKG_INTENT=$(grep -E "^(#\s*)?CONFIG_PACKAGE_${PKG}(=|[[:space:]])" .config.seed | tail -n 1 || true)
+              fi
+
+              if [[ "$PKG_INTENT" == "CONFIG_PACKAGE_${PKG}=y" ]]; then
+                if grep -q "^CONFIG_PACKAGE_${PKG}=y" .config; then
+                  echo "  [PASS] PLUS 核心插件 ${PKG}: 已声明启用并成功入选"
+                else
+                  echo "::error::断言失败: PLUS 核心插件 ${PKG} 未实际入选！"
+                  FAIL=1
+                fi
+              else
+                echo "  [SKIP] PLUS 核心插件 ${PKG}: 源配置未声明启用，跳过校验"
+              fi
+            done
+          fi
+
+          # 6. PLUS 必须启用 PassWall 一代及简体中文翻译，并彻底排除 PassWall2。
+          if [[ "$WRT_PROFILE" == "PLUS" ]]; then
+            for PKG in luci-app-passwall luci-i18n-passwall-zh-cn; do
+              if ! grep -q "^CONFIG_PACKAGE_${PKG}=y" .config; then
+                echo "::error::PassWall package missing from final .config: ${PKG}"
+                FAIL=1
+              fi
+            done
+            if grep -Eq '^CONFIG_PACKAGE_luci-app-passwall2=(y|m)$' .config; then
+              echo "::error::PassWall2 must not be included in the PLUS firmware."
+              FAIL=1
+            fi
+          fi
+          for PKG in luci-app-openclash luci-app-dockerman dockerd docker docker-compose tini kmod-veth; do
+            if grep -q "^CONFIG_PACKAGE_${PKG}=y" .config; then
+              echo "::error::断言失败: 已移除组件 CONFIG_PACKAGE_${PKG} 被重新启用！"
+              FAIL=1
+            fi
+          done
+          if ! grep -q "^CONFIG_PACKAGE_luci-theme-argon=y" .config; then
+            echo "::error::断言失败: luci-theme-argon 未实际入选！"
+            FAIL=1
+          fi
+
+          # 8. Qualcomm PPE 时钟驱动补丁生效断言
+          PPE_DRIVER="target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/qca_ppe_main.c"
+          IPQ6018_PATCH="target/linux/qualcommax/patches-6.18/0918-clk-qcom-gcc-ipq6018-keep-port-5-on-uniphy1-at-SGMII-rates.patch"
+          IPQ8074_CONFLICT="target/linux/qualcommax/patches-6.18/0919-clk-qcom-gcc-ipq8074-keep-port-5-on-uniphy1-at-SGMII-rates.patch"
+          if [ -d "target" ]; then
+            if [ ! -f "$PPE_DRIVER" ]; then
+              echo "::error::断言失败: Qualcomm PPE 驱动文件缺失 ($PPE_DRIVER)！"
+              FAIL=1
+            elif ! grep -q "ppe_port_clk_parents" "$PPE_DRIVER"; then
+              echo "::error::断言失败: Qualcomm PPE 驱动未成功植入 QCA8081 时钟修复逻辑！"
+              FAIL=1
+            elif [ ! -s "$IPQ6018_PATCH" ]; then
+              echo "::error::断言失败: IPQ6018 GCC 时钟补丁缺失或为空 ($IPQ6018_PATCH)！"
+              FAIL=1
+            elif [ -e "$IPQ8074_CONFLICT" ]; then
+              echo "::error::断言失败: 检测到已废弃的 IPQ8074 冲突补丁残留 ($IPQ8074_CONFLICT)！"
+              FAIL=1
+            else
+              echo "  [PASS] Qualcomm PPE QCA8081 时钟修复逻辑与分频补丁校验通过。"
+            fi
+          fi
+
+          rm -f .config.seed
+
+          if [[ $FAIL -ne 0 ]]; then
+            echo "::error::配置断言校验失败，终止构建！"
+            exit 1
+          fi
+          echo "=== .config 配置断言校验全部通过 ==="
+
+      - name: Prepare Rust Toolchain
+        if: env.WRT_TEST != 'true'
+        run: |
+          cd ./wrt/
+
+          $GITHUB_WORKSPACE/.github/scripts/prepare-rust.sh
+
+      - name: Download Packages
+        if: env.WRT_TEST != 'true'
+        timeout-minutes: 35
+        shell: bash
+        run: |
+          cd ./wrt/
+          mkdir -p "$GITHUB_WORKSPACE/build-reports"
+          set -o pipefail
+          # Bound stalled upstream downloads and retain verbose URLs/errors for diagnosis.
+          timeout --foreground --signal=TERM --kill-after=60s 30m \
+            make download -j$(nproc) V=s 2>&1 | tee "$GITHUB_WORKSPACE/build-reports/download.log"
+
+      - name: Preflight ImmortalWrt Vsean APK mirrors
+        if: env.WRT_TEST != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          MIRROR_ROOT="https://mirrors.vsean.net/openwrt/releases/25.12.2"
+          ARCH="aarch64_cortex-a53"
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          for FEED in base luci packages routing telephony; do
+            URL="$MIRROR_ROOT/packages/$ARCH/$FEED/packages.adb"
+            OUT="$TMP_DIR/$FEED.adb"
+            echo "Checking ImmortalWrt APK mirror: $URL"
+            curl --fail --location --retry 5 --retry-all-errors --retry-delay 3 \
+              --connect-timeout 20 --max-time 180 --output "$OUT" "$URL"
+            SIZE="$(stat -c '%s' "$OUT")"
+            if [[ "$SIZE" -lt 256 ]]; then
+              echo "::error::ImmortalWrt mirror index is unexpectedly small ($SIZE bytes): $URL"
+              exit 1
+            fi
+          done
+
+      - name: Compile Firmware
+        if: env.WRT_TEST != 'true'
+        run: |
+          cd ./wrt/
+
+          mkdir -p $GITHUB_WORKSPACE/build-reports
+          make -j$(nproc) BUILD_TIME_LOG="$GITHUB_WORKSPACE/build-reports/parallel.tsv" || \
+            make -j1 V=s BUILD_TIME_LOG="$GITHUB_WORKSPACE/build-reports/serial.tsv"
+
+      - name: Build and validate AX6600 ASU ImageBuilder
+        if: env.WRT_TEST != 'true'
+        shell: bash
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          cd ./wrt/
+          mapfile -t IB_ARCHIVES < <(find ./bin/targets/ -maxdepth 1 -type f -name '*imagebuilder*Linux-x86_64.tar.zst' | sort)
+          if (( ${#IB_ARCHIVES[@]} != 1 )); then
+            echo "::error::Expected exactly one target-specific ImageBuilder archive; found ${#IB_ARCHIVES[@]}."
+            find ./bin/targets/ -maxdepth 1 -type f -printf '%f\\n' | sort
+            exit 1
+          fi
+          IB_ARCHIVE="${IB_ARCHIVES[0]}"
+          IB_TMP="$(mktemp -d)"
+          trap 'rm -rf "$IB_TMP"' EXIT
+          tar --zstd -xf "$IB_ARCHIVE" -C "$IB_TMP"
+          mapfile -t IB_DIRS < <(find "$IB_TMP" -mindepth 1 -maxdepth 1 -type d -name '*imagebuilder*' | sort)
+          if (( ${#IB_DIRS[@]} != 1 )); then
+            echo "::error::ImageBuilder archive has an unexpected directory layout."
+            find "$IB_TMP" -maxdepth 2 -print
+            exit 1
+          fi
+          # ImageBuilder's own profile list is authoritative; do not infer support
+          # from the source .config or target Makefile alone.
+          make -C "${IB_DIRS[0]}" info 2>&1 | tee "$GITHUB_WORKSPACE/build-reports/asu-imagebuilder-info.log"
+          if ! grep -Fq 'jdcloud_re-cs-02' "$GITHUB_WORKSPACE/build-reports/asu-imagebuilder-info.log"; then
+            echo "::error::The generated ImageBuilder does not advertise jdcloud_re-cs-02; ASU publishing is blocked."
+            exit 1
+          fi
+          echo "AX6600 ImageBuilder profile verified: jdcloud_re-cs-02"
+          echo "ASU_IMAGEBUILDER_ARCHIVE=$IB_ARCHIVE" >> "$GITHUB_ENV"
+
+      - name: Validate PassWall APKs for PURE and PLUS
+        if: env.WRT_TEST != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd ./wrt/
+          mapfile -t MANIFESTS < <(find ./bin/targets -type f -name '*.manifest' | sort)
+          if (( ${#MANIFESTS[@]} == 0 )); then
+            echo "::error::No firmware manifest found after compilation."
+            exit 1
+          fi
+          MANIFEST="${MANIFESTS[0]}"
+
+          # Both profiles must publish all six packages into their own signed APK feed.
+          # PURE keeps them as m (manual install); PLUS includes them in the image.
+          for PKG in luci-app-passwall luci-i18n-passwall-zh-cn xray-core sing-box v2ray-geoip v2ray-geosite; do
+            mapfile -t APK_FILES < <(find ./bin/packages -type f -name "$PKG-*.apk" | sort)
+            if (( ${#APK_FILES[@]} != 1 )); then
+              echo "::error::Expected exactly one built APK for $PKG; found ${#APK_FILES[@]}."
+              printf '%s\\n' "${APK_FILES[@]}"
+              exit 1
+            fi
+            APK_BASENAME=$(basename "${APK_FILES[0]}")
+            PKG_VERSION="${APK_BASENAME#"$PKG"-}"
+            PKG_VERSION="${PKG_VERSION%.apk}"
+            if [[ -z "$PKG_VERSION" || "$PKG_VERSION" == "$APK_BASENAME" ]]; then
+              echo "::error::Could not parse built APK version for $PKG: $APK_BASENAME"
+              exit 1
+            fi
+
+            MANIFEST_VERSION=$(awk -v pkg="$PKG" '$1 == pkg {print $3; exit}' "$MANIFEST")
+            if [[ "$WRT_PROFILE" == "PLUS" ]]; then
+              if [[ "$MANIFEST_VERSION" != "$PKG_VERSION" ]]; then
+                echo "::error::PLUS firmware manifest version for $PKG ('$MANIFEST_VERSION') differs from APK ('$PKG_VERSION')."
+                exit 1
+              fi
+              echo "[PASS] PLUS preinstalls $PKG=$PKG_VERSION and publishes its APK."
+            else
+              if [[ -n "$MANIFEST_VERSION" ]]; then
+                echo "::error::PURE must not preinstall $PKG; found it in firmware manifest at $MANIFEST_VERSION."
+                exit 1
+              fi
+              echo "[PASS] PURE keeps $PKG out of firmware but publishes $PKG=$PKG_VERSION for manual installation."
+            fi
+
+            case "$PKG" in
+              luci-app-passwall) echo "PASSWALL_APP_VERSION=$PKG_VERSION" >> "$GITHUB_ENV" ;;
+              luci-i18n-passwall-zh-cn) echo "PASSWALL_LANG_VERSION=$PKG_VERSION" >> "$GITHUB_ENV" ;;
+              xray-core) echo "XRAY_CORE_VERSION=$PKG_VERSION" >> "$GITHUB_ENV" ;;
+              sing-box) echo "SING_BOX_VERSION=$PKG_VERSION" >> "$GITHUB_ENV" ;;
+              v2ray-geoip) echo "V2RAY_GEOIP_VERSION=$PKG_VERSION" >> "$GITHUB_ENV" ;;
+              v2ray-geosite) echo "V2RAY_GEOSITE_VERSION=$PKG_VERSION" >> "$GITHUB_ENV" ;;
+            esac
+          done
+
+          if grep -Eq '^CONFIG_PACKAGE_luci-app-passwall2=(y|m)$' .config; then
+            echo "::error::PassWall2 is forbidden in both PURE and PLUS profiles."
+            exit 1
+          fi
+
+      - name: Collect Build Reports
+        if: env.WRT_TEST != 'true' && always()
+        continue-on-error: true
+        run: |
+          cd ./wrt/
+
+          $GITHUB_WORKSPACE/.github/scripts/collect-build-reports.sh
+
+      - name: Upload Build Reports
+        if: env.WRT_TEST != 'true' && always()
+        continue-on-error: true
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: build-reports-${{env.WRT_CONFIG}}-${{env.WRT_PROFILE}}-${{env.WRT_INFO}}-${{github.run_attempt}}
+          path: ./build-reports/
+          retention-days: 7
+
+      - name: Save Build Cache
+        if: env.WRT_TEST != 'true' && success() && steps.check-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@9255dc7a253b0ccc959486e2bca901246202afeb # v5
+        with:
+          key: ${{env.WRT_CACHE_KEY}}
+          path: |
+            ./wrt/.ccache
+            ./wrt/staging_dir/host*
+            ./wrt/staging_dir/tool*
+
+      - name: Machine Information
+        run: |
+          cd ./wrt/
+
+          echo "======================="
+          lscpu | grep -E "name|Core|Thread"
+          echo "======================="
+          df -h
+          echo "======================="
+          du -h --max-depth=1
+          echo "======================="
+
+      - name: Package Firmware
+        run: |
+          cd ./wrt/ && mkdir -p ./upload/
+
+          cp -f ./.config ./upload/Config-"$WRT_CONFIG"-"$WRT_PROFILE"-"$WRT_INFO"-"$WRT_BRANCH"-"$WRT_DATE".txt
+          # Publish the exact ImageBuilder used by the dedicated AX6600 ASU worker.
+          if [[ -n "${ASU_IMAGEBUILDER_ARCHIVE:-}" ]]; then
+            cp -f "$ASU_IMAGEBUILDER_ARCHIVE" ./upload/
+          fi
+          if [ -s "$GITHUB_WORKSPACE/package-versions.txt" ]; then
+            cp -f "$GITHUB_WORKSPACE/package-versions.txt" ./upload/Packages-"$WRT_CONFIG"-"$WRT_PROFILE"-"$WRT_INFO"-"$WRT_BRANCH"-"$WRT_DATE".txt
+          fi
+
+          if [[ $WRT_TEST != 'true' ]]; then
+            echo "WRT_KVER=$(find ./bin/targets/ -type f -name "*.manifest" -exec grep -oP '^kernel - \K[\d\.]+' {} \;)" >> $GITHUB_ENV
+            echo "WRT_LIST=$(find ./bin/targets/ -type f -name "*.manifest" -exec grep -oP '^luci-(app|theme)[^ ]*' {} \; | tr '\n' ' ')" >> $GITHUB_ENV
+
+            # Preserve this build's signed package repositories before cleanup.
+            WRT_ARCH=$(sed -n 's/^CONFIG_TARGET_ARCH_PACKAGES="\([^"]*\)"/\1/p' .config | head -n 1)
+            WRT_SUBTARGET=$(sed -n "s/^CONFIG_TARGET_${WRT_TARGET}_\\([A-Za-z0-9_]*\\)=y$/\1/p" .config | head -n 1)
+            if [[ -z "$WRT_ARCH" || -z "$WRT_SUBTARGET" ]]; then
+              echo "::error::Could not determine target package architecture/subtarget."
+              exit 1
+            fi
+            echo "WRT_SUBTARGET=$WRT_SUBTARGET" >> "$GITHUB_ENV"
+            echo "WRT_ARCH=$WRT_ARCH" >> "$GITHUB_ENV"
+            FEED_DIR="$GITHUB_WORKSPACE/apk-repository/$WRT_TAG"
+            TARGET_PACKAGE_DIR="./bin/targets/$WRT_TARGET/$WRT_SUBTARGET/packages"
+            ARCH_PACKAGE_DIR="./bin/packages/$WRT_ARCH"
+            test -d "$TARGET_PACKAGE_DIR" || { echo "::error::Missing target APK repository: $TARGET_PACKAGE_DIR"; exit 1; }
+            test -d "$ARCH_PACKAGE_DIR" || { echo "::error::Missing architecture APK repositories: $ARCH_PACKAGE_DIR"; exit 1; }
+            mkdir -p "$FEED_DIR/targets/$WRT_TARGET/$WRT_SUBTARGET/packages" "$FEED_DIR/packages/$WRT_ARCH"
+            cp -a "$TARGET_PACKAGE_DIR/." "$FEED_DIR/targets/$WRT_TARGET/$WRT_SUBTARGET/packages/"
+            cp -a "$ARCH_PACKAGE_DIR/." "$FEED_DIR/packages/$WRT_ARCH/"
+
+            mapfile -t APK_INDEXES < <(find "$FEED_DIR" -type f -name packages.adb | sort)
+            if (( ${#APK_INDEXES[@]} < 2 )); then
+              echo "::error::Expected target and architecture packages.adb indexes; found ${#APK_INDEXES[@]}."
+              find "$FEED_DIR" -maxdepth 6 -type f | sort
+              exit 1
+            fi
+            # APK v3 packages.adb uses an authenticated ADB container: the
+            # signature is embedded in the index, not stored as packages.adb.sig.
+            # Verify every copied index cryptographically with the same public
+            # key directory used by the build's apk mkndx invocation.
+            APK_HOST="./staging_dir/host/bin/apk"
+            if [[ ! -x "$APK_HOST" ]]; then
+              echo "::error::Host APK executable is missing: $APK_HOST"
+              exit 1
+            fi
+            # Do not accept a key from a package-install staging directory
+            # (for example base-files/ipkg-*/base-files/etc/apk/keys). Select
+            # the key and APK executable from the same completed target rootfs.
+            APK_PUBLIC_KEY=""
+            APK_ROOT=""
+            while IFS= read -r CANDIDATE_KEY; do
+              CANDIDATE_ROOT="${CANDIDATE_KEY%/etc/apk/keys/public-key.pem}"
+              if [[ -s "$CANDIDATE_KEY" && -x "$CANDIDATE_ROOT/usr/bin/apk" ]]; then
+                APK_PUBLIC_KEY="$CANDIDATE_KEY"
+                APK_ROOT="$CANDIDATE_ROOT"
+                break
+              fi
+            done < <(find ./build_dir -type f -path '*/etc/apk/keys/public-key.pem' -print | sort)
+
+            if [[ -z "$APK_PUBLIC_KEY" ]]; then
+              echo "::error::Could not find a completed firmware rootfs containing both the APK public key and /usr/bin/apk."
+              echo "Discovered APK public-key candidates:"
+              find ./build_dir -type f -path '*/etc/apk/keys/public-key.pem' -print | sort || true
+              echo "Discovered APK executable candidates:"
+              find ./build_dir -type f -path '*/usr/bin/apk' -print | sort || true
+              exit 1
+            fi
+            # apk-tools 3 silently loads no trusted keys when --keys-dir is relative.
+            # Canonicalize both paths so the host apk verifies the keys in this exact rootfs.
+            APK_ROOT="$(realpath "$APK_ROOT")"
+            APK_PUBLIC_KEY="$APK_ROOT/etc/apk/keys/public-key.pem"
+            APK_KEYS_DIR="$(realpath "$(dirname "$APK_PUBLIC_KEY")")"
+            test -s "$APK_PUBLIC_KEY"
+            # Ensure the actual firmware trusts the exact public key used for
+            # this build's signed APK indexes, not a stale or unrelated key.
+            if [[ ! -s ./public-key.pem || ! -s "$APK_KEYS_DIR/public-key.pem" ]]; then
+              echo "::error::Build or firmware APK public key is missing."
+              find "$APK_KEYS_DIR" -maxdepth 1 -type f -printf '%f\\n' 2>/dev/null || true
+              exit 1
+            fi
+            if ! cmp -s ./public-key.pem "$APK_KEYS_DIR/public-key.pem"; then
+              echo "::error::Firmware APK public key differs from this build's signing key."
+              sha256sum ./public-key.pem "$APK_KEYS_DIR/public-key.pem"
+              exit 1
+            fi
+            echo "Firmware APK public key matches this build's signing key."
+            # Guard against a mixed APK/libubox rootfs. The executable shipped
+            # in the image must resolve every libubox SONAME it requests.
+            APK_BINARY="$APK_ROOT/usr/bin/apk"
+            echo "Using completed firmware rootfs for APK verification: $APK_ROOT"
+            if ! command -v readelf >/dev/null 2>&1; then
+              echo "::error::readelf is required for APK/libubox ABI validation."
+              exit 1
+            fi
+            APK_LIBUBOX_NEEDED=$(readelf -d "$APK_BINARY" 2>/dev/null | sed -nE 's/.*Shared library: \[(libubox\.so\.[^]]+)\].*/\1/p' | head -n1)
+            if [[ -n "$APK_LIBUBOX_NEEDED" ]]; then
+              APK_LIBUBOX_FOUND=$(find "$APK_ROOT" \( -type f -o -type l \) -name "$APK_LIBUBOX_NEEDED" -print -quit)
+              if [[ -z "$APK_LIBUBOX_FOUND" ]]; then
+                echo "::error::APK requires $APK_LIBUBOX_NEEDED but that exact ABI is absent from the firmware rootfs."
+                find "$APK_ROOT" \( -type f -o -type l \) -name 'libubox.so.*' -printf '%p\n' | sort
+                exit 1
+              fi
+              echo "APK/libubox ABI verified: $APK_LIBUBOX_NEEDED -> $APK_LIBUBOX_FOUND"
+            else
+              echo "APK has no dynamic libubox SONAME dependency (static/other linkage)."
+            fi
+            # ImmortalWrt's keyring may ship a release or snapshots key name.
+            # Do not hard-code an OpenWrt-style filename: the definitive trust
+            # test below is apk update against the actual signed 25.12 indexes.
+            # Require at least one non-empty ImmortalWrt key in this firmware
+            # rootfs; apk itself must then authenticate every configured index.
+            mapfile -t IMMORTALWRT_KEYS < <(
+              find "$APK_KEYS_DIR" -maxdepth 1 -type f \
+                -name 'immortalwrt-*.pem' -size +0c -print | sort
+            )
+            if (( ${#IMMORTALWRT_KEYS[@]} == 0 )); then
+              echo "::error::Firmware rootfs has no non-empty ImmortalWrt APK trust key."
+              find "$APK_KEYS_DIR" -maxdepth 1 -type f -printf '%f\n' 2>/dev/null || true
+              exit 1
+            fi
+            printf 'ImmortalWrt APK trust key candidates: %s\n' "${IMMORTALWRT_KEYS[*]}"
+            if [[ ! -s "$APK_KEYS_DIR/immortalwrt-25.12.pem" ]]; then
+              echo "::error::Firmware is missing the ImmortalWrt 25.12 release key required by the pinned 25.12.2 mirror."
+              find "$APK_KEYS_DIR" -maxdepth 1 -type f -printf '%f\\n' | sort
+              exit 1
+            fi
+
+            # Verify repository signatures using the same apk update operation
+            # that routers execute. Include this build's local indexes and all
+            # five Vsean ImmortalWrt release indexes; do not disable trust checks.
+            MIRROR_ROOT="https://mirrors.vsean.net/openwrt/releases/25.12.2"
+            MIRROR_TMP="$(mktemp -d)"
+            trap 'rm -rf "$MIRROR_TMP"' EXIT
+            VERIFY_REPOS="$MIRROR_TMP/repositories.list"
+            : > "$VERIFY_REPOS"
+            for INDEX in "${APK_INDEXES[@]}"; do
+              echo "Queueing signed project APK index for apk update: $INDEX"
+              printf 'file://%s\n' "$INDEX" >> "$VERIFY_REPOS"
+            done
+            for FEED in base luci packages routing telephony; do
+              URL="$MIRROR_ROOT/packages/$WRT_ARCH/$FEED/packages.adb"
+              INDEX="$MIRROR_TMP/$FEED.adb"
+              echo "Downloading ImmortalWrt Vsean APK index: $URL"
+              curl --fail --location --retry 5 --retry-all-errors --retry-delay 3 \
+                --connect-timeout 20 --max-time 180 --output "$INDEX" "$URL"
+              if [[ "$(stat -c '%s' "$INDEX")" -lt 256 ]]; then
+                echo "::error::ImmortalWrt mirror index is unexpectedly small: $URL"
+                exit 1
+              fi
+              printf '%s\n' "$URL" >> "$VERIFY_REPOS"
+            done
+
+            mkdir -p "$MIRROR_TMP/cache"
+            echo "Authenticating all project and Vsean indexes with apk update..."
+            "$APK_HOST" --root "$APK_ROOT" --keys-dir "$APK_KEYS_DIR" \
+              --repositories-file "$VERIFY_REPOS" --cache-dir "$MIRROR_TMP/cache" \
+              update --force-refresh
+            echo "All project and five ImmortalWrt Vsean APK indexes passed apk signature verification."
+            for PKG_VERSION_PAIR in "luci-app-passwall:$PASSWALL_APP_VERSION" "luci-i18n-passwall-zh-cn:$PASSWALL_LANG_VERSION" "xray-core:$XRAY_CORE_VERSION" "sing-box:$SING_BOX_VERSION" "v2ray-geoip:$V2RAY_GEOIP_VERSION" "v2ray-geosite:$V2RAY_GEOSITE_VERSION"; do
+                PKG="${PKG_VERSION_PAIR%%:*}"
+                EXPECTED_VERSION="${PKG_VERSION_PAIR#*:}"
+                POLICY_OUTPUT=$("$APK_HOST" --root "$APK_ROOT" --keys-dir "$APK_KEYS_DIR" \
+                  --repositories-file "$VERIFY_REPOS" policy "$PKG" 2>&1)
+                echo "$POLICY_OUTPUT"
+                if ! grep -Fq -- "$EXPECTED_VERSION" <<< "$POLICY_OUTPUT"; then
+                  echo "::error::Signed APK indexes do not offer expected rolling version $PKG=$EXPECTED_VERSION."
+                  exit 1
+                fi
+                echo "[PASS] Signed runtime repository offers $PKG $EXPECTED_VERSION."
+            done
+            if [[ "$WRT_PROFILE" == "PLUS" ]]; then
+              # The PLUS image already contains the same versions as its signed feed.
+              UPGRADEABLE_PASSWALL=$("$APK_HOST" --root "$APK_ROOT" --keys-dir "$APK_KEYS_DIR" \
+                --repositories-file "$VERIFY_REPOS" list -u | grep -E '^(luci-app-passwall|luci-i18n-passwall-zh-cn|xray-core|sing-box|v2ray-geoip|v2ray-geosite)-' || true)
+              if [[ -n "$UPGRADEABLE_PASSWALL" ]]; then
+                echo "::error::PassWall packages/engines are still marked upgradeable in the fresh PLUS firmware rootfs:"
+                echo "$UPGRADEABLE_PASSWALL"
+                exit 1
+              fi
+            else
+              echo "[PASS] PURE signed APK repository exposes PassWall, zh-cn, Xray, sing-box, GeoIP and Geosite for manual installation."
+            fi
+            rm -rf "$MIRROR_TMP"
+            trap - EXIT
+            if find "$FEED_DIR" -type f \( -name '*private*' -o -name 'private-key.pem' \) | grep -q .; then
+              echo "::error::Private signing material must never be published."
+              exit 1
+            fi
+            printf 'APK_FEED_ROOT=%s\nAPK_FEED_BRANCH=%s\nAPK_FEED_TAG=%s\n' \
+              "$WRT_FEED_ROOT" "$WRT_FEED_BRANCH" "$WRT_TAG" > ./upload/apk-feed-info.txt
+            echo "Validated ${#APK_INDEXES[@]} signed APK indexes and embedded public key."
+
+            find ./bin/targets/ -iregex ".*\(buildinfo\|json\|sha256sums\|packages\)$" -exec rm -rf {} +
+
+            # Preserve upstream image filenames. Some target builders do not
+            # include "factory"/"sysupgrade" in every installable image name.
+            # Move all target outputs first, then identify firmware by image format.
+            if [[ -d ./bin/targets/ ]]; then
+              find ./bin/targets/ -type f -exec mv -f -t ./upload/ -- {} +
+            fi
+
+            mapfile -d '' FIRMWARE_FILES < <(
+              find ./upload/ -maxdepth 1 -type f \
+                \( -iname '*.bin' -o -iname '*.img' -o -iname '*.img.gz' \
+                   -o -iname '*.bin.gz' -o -iname '*.ubi' -o -iname '*.ubi.gz' \
+                   -o -iname '*.itb' -o -iname '*.fit' -o -iname '*.trx' \) -print0
+            )
+            if (( ${#FIRMWARE_FILES[@]} > 0 )); then
+              (cd ./upload/ && sha256sum "${FIRMWARE_FILES[@]##*/}" > sha256sums.txt)
+            else
+              echo "::error::No factory/sysupgrade firmware images were packaged. Available target files:"
+              find ./upload/ -maxdepth 1 -type f -printf '%f\n' | sort
+              exit 1
+            fi
+            make clean -j$(nproc)
+          fi
+
+      - name: Publish Signed APK Repository
+        if: env.WRT_TEST != 'true'
+        env:
+          GH_TOKEN: ${{github.token}}
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="$GITHUB_WORKSPACE/apk-repository/$WRT_TAG"
+          DEPLOY_DIR="$RUNNER_TEMP/apk-feed-$WRT_PROFILE"
+          AUTH_URL="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+
+          test -d "$SRC"
+          if git ls-remote --exit-code "$AUTH_URL" "refs/heads/$WRT_FEED_BRANCH" >/dev/null 2>&1; then
+            git clone --depth=1 --branch "$WRT_FEED_BRANCH" "$AUTH_URL" "$DEPLOY_DIR"
+          else
+            mkdir -p "$DEPLOY_DIR"
+            git -C "$DEPLOY_DIR" init -b "$WRT_FEED_BRANCH"
+            git -C "$DEPLOY_DIR" remote add origin "$AUTH_URL"
+          fi
+
+          mkdir -p "$DEPLOY_DIR/$WRT_TAG"
+          cp -a "$SRC/." "$DEPLOY_DIR/$WRT_TAG/"
+          mapfile -t OLD_TAGS < <(
+            find "$DEPLOY_DIR" -mindepth 1 -maxdepth 1 -type d \
+              -name "${WRT_CONFIG}-${WRT_PROFILE}-${WRT_INFO}-${WRT_BRANCH}-*" \
+              -printf '%f\n' | sort -r | tail -n +6
+          )
+          for OLD_TAG in "${OLD_TAGS[@]}"; do
+            rm -rf -- "$DEPLOY_DIR/$OLD_TAG"
+          done
+
+          # Rewrite the feed branch from a shallow snapshot so old package blobs
+          # do not accumulate in Git history. The newest five feed trees remain.
+          git -C "$DEPLOY_DIR" checkout --orphan publish-root
+          git -C "$DEPLOY_DIR" add -A
+          git -C "$DEPLOY_DIR" config user.name "github-actions[bot]"
+          git -C "$DEPLOY_DIR" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "$DEPLOY_DIR" commit -m "Publish signed APK feed $WRT_TAG"
+          git -C "$DEPLOY_DIR" push --force origin "HEAD:$WRT_FEED_BRANCH"
+
+          # packages.adb is an APK v3 authenticated index. Its signature is
+          # embedded in the ADB container; there is no packages.adb.sig sidecar.
+          # Query GitHub's Contents API (authenticated) to verify the exact files
+          # landed on the public feed branch without decoding the binary index.
+          # Discover every APK v3 index from the actual copied feed tree.
+          # Target has one index; architecture packages are split into base/luci/packages subfeeds.
+          mapfile -t PUBLISHED_INDEXES < <(find "$SRC" -type f -name packages.adb | sort)
+          if (( ${#PUBLISHED_INDEXES[@]} < 2 )); then
+            echo "::error::Expected at least target and architecture APK indexes; found ${#PUBLISHED_INDEXES[@]}."
+            find "$SRC" -maxdepth 7 -type f | sort
+            exit 1
+          fi
+          for INDEX in "${PUBLISHED_INDEXES[@]}"; do
+            RELATIVE_INDEX="${INDEX#"$SRC"/}"
+            FEED_PATH="$WRT_TAG/$RELATIVE_INDEX"
+            echo "Checking published APK repository index: $FEED_PATH"
+            gh api "repos/$GITHUB_REPOSITORY/contents/$FEED_PATH?ref=$WRT_FEED_BRANCH" --jq '.sha' >/dev/null
+          done
+                    # Confirm the public key is included with the published feed tree.
+          KEY_PATH="$WRT_TAG/targets/$WRT_TARGET/$WRT_SUBTARGET/packages/public-key.pem"
+          if [[ -f "$SRC/targets/$WRT_TARGET/$WRT_SUBTARGET/packages/public-key.pem" ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/contents/$KEY_PATH?ref=$WRT_FEED_BRANCH" --jq '.sha' >/dev/null
+          fi
+          for PKG in luci-app-passwall luci-i18n-passwall-zh-cn xray-core sing-box v2ray-geoip v2ray-geosite; do
+              case "$PKG" in
+                luci-app-passwall) EXPECTED_VERSION="$PASSWALL_APP_VERSION" ;;
+                luci-i18n-passwall-zh-cn) EXPECTED_VERSION="$PASSWALL_LANG_VERSION" ;;
+                xray-core) EXPECTED_VERSION="$XRAY_CORE_VERSION" ;;
+                sing-box) EXPECTED_VERSION="$SING_BOX_VERSION" ;;
+                v2ray-geoip) EXPECTED_VERSION="$V2RAY_GEOIP_VERSION" ;;
+                v2ray-geosite) EXPECTED_VERSION="$V2RAY_GEOSITE_VERSION" ;;
+              esac
+              EXPECTED_APK="$PKG-$EXPECTED_VERSION.apk"
+              mapfile -t PASSWALL_APKS < <(find "$SRC" -type f -name "$EXPECTED_APK" | sort)
+              if (( ${#PASSWALL_APKS[@]} != 1 )); then
+                echo "::error::Expected exactly one $EXPECTED_APK in the built APK feed; found ${#PASSWALL_APKS[@]}."
+                find "$SRC" -type f -name "$PKG-*.apk" -printf '%P\\n' | sort || true
+                exit 1
+              fi
+
+              APK_FILE="${PASSWALL_APKS[0]}"
+              RELATIVE_APK="${APK_FILE#"$SRC"/}"
+              LOCAL_BLOB_SHA=$(git hash-object "$APK_FILE")
+              FEED_PATH="$WRT_TAG/$RELATIVE_APK"
+              REMOTE_BLOB_SHA=$(gh api "repos/$GITHUB_REPOSITORY/contents/$FEED_PATH?ref=$WRT_FEED_BRANCH" --jq '.sha')
+
+              # APK v3 files are signed package archives, not plain tar files;
+              # .PKGINFO cannot reliably be extracted with tar -xOf. The package
+              # filename is generated from the same PKG_VERSION used by the
+              # manifest check above. Compare Git blob SHA to prove the exact
+              # verified build output was uploaded unchanged.
+              if [[ "$LOCAL_BLOB_SHA" != "$REMOTE_BLOB_SHA" ]]; then
+                echo "::error::Published $FEED_PATH differs from the locally built $EXPECTED_APK."
+                echo "Local blob:  $LOCAL_BLOB_SHA"
+                echo "Remote blob: $REMOTE_BLOB_SHA"
+                exit 1
+              fi
+              echo "Verified published PassWall APK: $FEED_PATH ($EXPECTED_VERSION; blob $REMOTE_BLOB_SHA)"
+          done
+          echo "Signed APK repository published; all ${#PUBLISHED_INDEXES[@]} authenticated packages.adb indexes are present: $WRT_FEED_ROOT"
+
+      - name: Build Summary
+        run: |
+          {
+            echo "## WRT Build Summary"
+            echo ""
+            echo "- Source: \`$WRT_SOURCE\`"
+            echo "- Branch: \`$WRT_BRANCH\`"
+            echo "- Config: \`$WRT_CONFIG\`"
+            echo "- Profile: \`$WRT_PROFILE\`"
+            echo "- Target: \`$WRT_TARGET\`"
+            echo "- Firmware mode: \`$WRT_WIFI\`"
+            echo "- Build time: \`$WRT_DATE\`"
+            echo "- Kernel: \`$WRT_KVER\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Config-only validation must never create a firmware Release.
+      - name: Upload Config Validation Artifact
+        if: env.WRT_TEST == 'true'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: config-validation-${{env.WRT_CONFIG}}-${{env.WRT_PROFILE}}-${{github.run_attempt}}
+          path: ./wrt/upload/Config-*.txt
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Release Firmware
+        if: env.WRT_TEST != 'true'
+        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
+        with:
+          tag_name: ${{ env.WRT_CONFIG }}-${{ env.WRT_PROFILE }}-${{ env.WRT_INFO }}-${{ env.WRT_BRANCH }}-${{ env.WRT_DATE }}
+          files: ./wrt/upload/*.*
+          body: |
+            📦 OpenWrt 自动编译固件（AX6600 / IPQ6010）
+            ━━━━━━━━━━━━━━━━━━━━━━━
+
+            📌 基本信息
+            <!-- 源码仓库：${{ env.WRT_REPO }} -->
+            <!-- 编译分支：${{ env.WRT_BRANCH }} -->
+            固件版本：${{ env.WRT_PROFILE }}
+            版本说明：${{ env.WRT_PROFILE_DESC }}
+            提交版本：${{ env.WRT_HASH }}
+            编译时间：${{ env.WRT_DATE }}
+            ━━━━━━━━━━━━━━━━━━━━━━━
+
+            📌 外部插件来源
+            ${{ env.WRT_PKG_INFO }}
+            ━━━━━━━━━━━━━━━━━━━━━━━
+
+            🧩 设备与平台
+            设备型号：${{ env.WRT_SOURCE }}
+            硬件平台：${{ env.WRT_TARGET }}
+            CPU架构：Qualcomm IPQ6010 / IPQ60xx
+            ━━━━━━━━━━━━━━━━━━━━━━━
+
+            ⚙️ 固件特性
+            - Qualcomm PPE 开源硬件加速 + Linux 原生 Flowtable 硬件卸载
+            - SONiC FullCone NAT1 游戏穿透支持
+            - 基于 Linux 6.18 LTS 内核 / firewall4 架构
+            - 常用 LuCI 插件预集成
+            - 云端自动编译更新与极速构建优化
+            - 支持自定义配置构建
+            ━━━━━━━━━━━━━━━━━━━━━━━
+
+            🔐 默认登录信息
+            管理地址：${{ env.WRT_IP }}
+            管理密码：首次通过有线 LAN 登录后，请立即设置 root 管理密码。
+            
+            WiFi 名称：${{ env.WRT_SSID }}
+            WiFi 密码：首次启动时在路由器本机随机生成；设置 root 密码后，通过 SSH 执行 `cat /root/wifi-initial-password` 查看。
+            ━━━━━━━━━━━━━━━━━━━━━━━
+
+            📶 WiFi 推荐设置（雅典娜三频三 WiFi）
+            - 2.4G（2×2）：信道 11，带宽 20MHz
+            - 5G-1 游戏频段（4×4）：信道 44，带宽 160MHz（无法开启或断流则回退 80MHz）
+            - 5G-2 影音频段（2×2）：信道 149，带宽 80MHz
+            - 通用：地区 US，发射功率 24 dBm，加密 WPA2-PSK（CCMP 算法）
+            ━━━━━━━━━━━━━━━━━━━━━━━
+            📥 下载与刷机说明
+            - 本 Release 为 ${{ env.WRT_PROFILE }} 版固件；两个版本分开发布，请从 README 下载入口按需选择
+            - 首次从原厂固件刷入：选文件名带 factory 的文件
+            - 已是 OpenWrt/ImmortalWrt 升级：选文件名带 sysupgrade 的文件
+            - 刷机 / 救砖完整教程：[刷机救砖教程](${{ github.server_url }}/${{ github.repository }}/blob/main/Docs/刷机救砖教程.md)
+            - Config-*.txt：本次编译的完整 .config 配置，便于复现或二次定制
+            - Packages-*.txt：外部插件（PassWall、Argon 主题等）的仓库与 commit 记录（纯净版无外部插件，无此文件）
+            - sha256sums.txt：固件校验文件，刷机前请先校验下载完整性（方法见 README 刷机前必读）
+
+            ⚠️ 风险提示
+            刷机存在风险，请确认：
+            - 已备份原厂固件
+            - 能进入 U-Boot 或 TTL 恢复
+            - 了解分区结构
+            ━━━━━━━━━━━━━━━━━━━━━━━
+
+            💡 插件信息
+            内置组件：
+            ${{ env.WRT_LIST }}
+
+            内核版本：
+            ${{ env.WRT_KVER }}
+
+  cache-rollover:
+    name: Roll cache generations
+    permissions:
+      actions: write
+      contents: read
+    needs: core
+    if: ${{ !inputs.WRT_TEST && needs.core.result == 'success' }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: wrt-cache-rollover-${{github.ref}}-${{needs.core.outputs.cache_prefix}}
+      cancel-in-progress: false
+    env:
+      GH_REPO: ${{github.repository}}
+      GH_TOKEN: ${{secrets.GITHUB_TOKEN}}
+      WRT_CACHE_PREFIX: ${{needs.core.outputs.cache_prefix}}
+      WRT_CACHE_KEY: ${{needs.core.outputs.cache_key}}
+      WRT_CACHE_STARTED: ${{needs.core.outputs.cache_started}}
+    steps:
+      - name: Roll Build Cache
+        # 清理异常只警告，不把已发布固件标为构建失败。
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          CACHES=$(gh cache list --repo "$GH_REPO" --key "$WRT_CACHE_PREFIX-" --ref "$GITHUB_REF" --limit 100 --json id,key,createdAt)
+          CURRENT_CREATED=$(jq -r --arg key "$WRT_CACHE_KEY" '[.[] | select(.key == $key) | .createdAt] | min // empty' <<< "$CACHES")
+          if [ -z "$CURRENT_CREATED" ]; then
+            echo "skip cache rollover: current cache is not available"
+            exit 0
+          fi
+
+          # 只清理早于本次恢复、且早于当前缓存的条目。
+          # 保护重叠构建新保存的缓存，也防止重跑旧提交删除较新的缓存。
+          jq -r --arg key "$WRT_CACHE_KEY" --arg started "$WRT_CACHE_STARTED" --arg current "$CURRENT_CREATED" \
+            '.[] | select(.key != $key and .createdAt < $started and .createdAt < $current) | .id' <<< "$CACHES" |
+            while IFS= read -r CACHE_ID; do
+              [ -n "$CACHE_ID" ] || continue
+              gh cache delete "$CACHE_ID" --repo "$GH_REPO" ||
+                echo "::warning::Failed to delete cache $CACHE_ID"
+            done
+ .config || { echo "::error::ImageBuilder support was dropped by defconfig."; exit 1; }
+          grep -q '^# CONFIG_IB_STANDALONE is not set
+          # Pin this firmware to its own immutable, signed APK repository.
+          WRT_FEED_ROOT="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${WRT_FEED_BRANCH}/${WRT_TAG}"
+          sed -i '/^CONFIG_VERSION_REPO=/d' .config
+          printf 'CONFIG_VERSION_REPO="%s"\n' "$WRT_FEED_ROOT" >> .config
+          make defconfig -j$(nproc)
+          if ! grep -Fqx "CONFIG_VERSION_REPO=\"$WRT_FEED_ROOT\"" .config; then
+            echo "::error::Per-build APK repository URL was not retained by Kconfig."
+            grep '^CONFIG_VERSION_REPO=' .config || true
+            exit 1
+          fi
+          if ! grep -q '^CONFIG_SIGNED_PACKAGES=y$' .config; then
+            echo "::error::Signed APK repository indexes are mandatory."
+            exit 1
+          fi
+          if ! grep -q '^CONFIG_SIGN_EACH_PACKAGE=y$' .config; then
+            echo "::error::Individual APK package signatures are mandatory."
+            exit 1
+          fi
+          if ! grep -q '^CONFIG_PER_FEED_REPO=y$' .config; then
+            echo "::error::Separate per-feed APK repositories are mandatory."
+            exit 1
+          fi
+          if ! grep -q '^CONFIG_PACKAGE_openwrt-keyring=y$' .config; then
+            echo "::error::ImmortalWrt 25.12 APK release keyring must be installed in the firmware."
+            exit 1
+          fi
+          if grep -q '^CONFIG_BUILDBOT=y$' .config; then
+            echo "::error::BUILDBOT mode omits the local APK public key from the firmware."
+            exit 1
+          fi
+          echo "WRT_FEED_ROOT=$WRT_FEED_ROOT" >> "$GITHUB_ENV"
+
+          # Verify Kconfig retained the release metadata before any build work.
+          if ! grep -q '^CONFIG_VERSIONOPT=y$' .config; then
+            echo "::error::VERSIONOPT was not retained after defconfig; refusing to build."
+            exit 1
+          fi
+          if ! grep -q '^CONFIG_VERSION_NUMBER="25.12.2"$' .config; then
+            echo "::error::Stable version 25.12.2 was not retained after defconfig; refusing to build."
+            grep -E '^CONFIG_VERSION_(OPT|NUMBER)' .config || true
+            exit 1
+          fi
+
+          make clean -j$(nproc)
+
+          # Create a matching per-build ECDSA P-256 APK repository signing pair.
+          # base-files embeds public-key.pem in /etc/apk/keys; package/Makefile
+          # signs this build's packages.adb indexes with private-key.pem.
+          rm -f private-key.pem public-key.pem
+          openssl ecparam -name prime256v1 -genkey -noout -out private-key.pem
+          openssl pkey -in private-key.pem -pubout -out public-key.pem
+          chmod 0600 private-key.pem
+          chmod 0644 public-key.pem
+          openssl pkey -pubin -in public-key.pem -outform DER -out "$RUNNER_TEMP/apk-build-public.der"
+          openssl pkey -in private-key.pem -pubout -outform DER -out "$RUNNER_TEMP/apk-build-derived-public.der"
+          cmp "$RUNNER_TEMP/apk-build-public.der" "$RUNNER_TEMP/apk-build-derived-public.der"
+          echo "Generated and matched this build's APK repository signing key pair."
+
+          # Force both patched modem modules to rebuild; restored build caches must not
+          # let an old .built stamp bypass the compatibility patches.
+          make package/feeds/packages/fibocom-qmi-wwan/clean package/feeds/packages/quectel-qmi-wwan/clean
+
+          # Fail closed: never publish firmware whose actual OpenWrt/ImmortalWrt
+          VERSION_NUMBER=$(awk -F'"' '/^CONFIG_VERSION_NUMBER="/ { print $2; exit }' .config)
+          if [[ -z "$VERSION_NUMBER" || "$VERSION_NUMBER" =~ [Ss][Nn][Aa][Pp][Ss][Hh][Oo][Tt] ]]; then
+            echo "::error::Stable release required; CONFIG_VERSION_NUMBER is empty or SNAPSHOT ('$VERSION_NUMBER'). Refusing to build/publish development firmware."
+            exit 1
+          fi
+          if [[ ! "$VERSION_NUMBER" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "::error::Unrecognized stable release version '$VERSION_NUMBER'. Expected a numeric release such as 25.12.2."
+            exit 1
+          fi
+          echo "Stable release version accepted: $VERSION_NUMBER"
+
+          echo "=== 正在执行 .config 配置断言校验 ==="
+          FAIL=0
+
+          # 1. 检查 SONiC FullCone 是否入选
+          if ! grep -q "^CONFIG_PACKAGE_fullconenat-sonic=y" .config; then
+            echo "::error::断言失败: CONFIG_PACKAGE_fullconenat-sonic 未入选！"
+            FAIL=1
+          fi
+
+          # 2. 检查旧版 NSS 模块是否有残留
+          if grep -q "^CONFIG_PACKAGE_kmod-qca-nss-" .config; then
+            echo "::error::断言失败: 发现旧版 NSS 模块残留！"
+            grep "^CONFIG_PACKAGE_kmod-qca-nss-" .config
+            FAIL=1
+          fi
+
+          # 3. 检查旧版 FullCone 是否有残留冲突
+          if grep -q "^CONFIG_PACKAGE_kmod-nft-fullcone=y" .config; then
+            echo "::error::断言失败: 发现旧版 kmod-nft-fullcone 残留冲突！"
+            FAIL=1
+          fi
+
+          # 4. 检查 PPE 硬件流表与 LuCI 防火墙核心 (包含 firewall4 与目标机型)
+          if ! grep -q "^CONFIG_PACKAGE_kmod-nft-offload=y" .config; then
+            echo "::error::断言失败: CONFIG_PACKAGE_kmod-nft-offload 未入选！"
+            FAIL=1
+          fi
+          if ! grep -q "^CONFIG_PACKAGE_luci-app-firewall=y" .config; then
+            echo "::error::断言失败: CONFIG_PACKAGE_luci-app-firewall 未入选！"
+            FAIL=1
+          fi
+          if ! grep -q "^CONFIG_PACKAGE_firewall4=y" .config; then
+            echo "::error::断言失败: CONFIG_PACKAGE_firewall4 未入选！"
+            FAIL=1
+          fi
+          if ! grep -q "^CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_jdcloud_re-cs-02=y" .config; then
+            echo "::error::断言失败: 目标设备 CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_jdcloud_re-cs-02 未入选！"
+            FAIL=1
+          fi
+
+          # 5. 标准 OpenWrt APK/iptables-nft 兼容包与在线升级组件必须实际入选。
+          # firewall4 仍是默认防火墙；这些模块仅为 iptables-nft / 依赖它们的包提供兼容层。
+          for PKG in iptables-nft kmod-nf-ipt kmod-ipt-core kmod-nft-compat kmod-ipt-conntrack kmod-ipt-nat luci-app-attendedsysupgrade owut; do
+            if ! grep -q "^CONFIG_PACKAGE_${PKG}=y$" .config; then
+              echo "::error::标准组件未入选最终 .config: ${PKG}"
+              FAIL=1
+            fi
+          done
+
+          # SONiC FullCone 已取代旧式 FullCone 内核包；旧包与 SONiC 明确冲突，不得加入固件。
+          if grep -Eq '^CONFIG_PACKAGE_(kmod-nft-fullcone|kmod-ipt-fullconenat)=(y|m)$' .config; then
+            echo "::error::检测到与 SONiC FullCone 冲突的旧式 FullCone 内核包。"
+            grep -E '^CONFIG_PACKAGE_(kmod-nft-fullcone|kmod-ipt-fullconenat)=' .config
+            FAIL=1
+          fi
+
+          # 6. PLUS 核心插件入选断言 (当 WRT_PROFILE 为 PLUS 时)
+          if [[ "${WRT_PROFILE_UPPER:-${WRT_PROFILE}}" == "PLUS" ]]; then
+            echo "--- 检查 PLUS 核心插件意图一致性 ---"
+            for PKG in luci-app-passwall luci-i18n-passwall-zh-cn luci-app-adguardhome luci-app-wolultra luci-theme-argon; do
+              PKG_INTENT="CONFIG_PACKAGE_${PKG}=y"
+              if [[ -f .config.seed ]]; then
+                PKG_INTENT=$(grep -E "^(#\s*)?CONFIG_PACKAGE_${PKG}(=|[[:space:]])" .config.seed | tail -n 1 || true)
+              fi
+
+              if [[ "$PKG_INTENT" == "CONFIG_PACKAGE_${PKG}=y" ]]; then
+                if grep -q "^CONFIG_PACKAGE_${PKG}=y" .config; then
+                  echo "  [PASS] PLUS 核心插件 ${PKG}: 已声明启用并成功入选"
+                else
+                  echo "::error::断言失败: PLUS 核心插件 ${PKG} 未实际入选！"
+                  FAIL=1
+                fi
+              else
+                echo "  [SKIP] PLUS 核心插件 ${PKG}: 源配置未声明启用，跳过校验"
+              fi
+            done
+          fi
+
+          # 6. PLUS 必须启用 PassWall 一代及简体中文翻译，并彻底排除 PassWall2。
+          if [[ "$WRT_PROFILE" == "PLUS" ]]; then
+            for PKG in luci-app-passwall luci-i18n-passwall-zh-cn; do
+              if ! grep -q "^CONFIG_PACKAGE_${PKG}=y" .config; then
+                echo "::error::PassWall package missing from final .config: ${PKG}"
+                FAIL=1
+              fi
+            done
+            if grep -Eq '^CONFIG_PACKAGE_luci-app-passwall2=(y|m)$' .config; then
+              echo "::error::PassWall2 must not be included in the PLUS firmware."
+              FAIL=1
+            fi
+          fi
+          for PKG in luci-app-openclash luci-app-dockerman dockerd docker docker-compose tini kmod-veth; do
+            if grep -q "^CONFIG_PACKAGE_${PKG}=y" .config; then
+              echo "::error::断言失败: 已移除组件 CONFIG_PACKAGE_${PKG} 被重新启用！"
+              FAIL=1
+            fi
+          done
+          if ! grep -q "^CONFIG_PACKAGE_luci-theme-argon=y" .config; then
+            echo "::error::断言失败: luci-theme-argon 未实际入选！"
+            FAIL=1
+          fi
+
+          # 8. Qualcomm PPE 时钟驱动补丁生效断言
+          PPE_DRIVER="target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/qca_ppe_main.c"
+          IPQ6018_PATCH="target/linux/qualcommax/patches-6.18/0918-clk-qcom-gcc-ipq6018-keep-port-5-on-uniphy1-at-SGMII-rates.patch"
+          IPQ8074_CONFLICT="target/linux/qualcommax/patches-6.18/0919-clk-qcom-gcc-ipq8074-keep-port-5-on-uniphy1-at-SGMII-rates.patch"
+          if [ -d "target" ]; then
+            if [ ! -f "$PPE_DRIVER" ]; then
+              echo "::error::断言失败: Qualcomm PPE 驱动文件缺失 ($PPE_DRIVER)！"
+              FAIL=1
+            elif ! grep -q "ppe_port_clk_parents" "$PPE_DRIVER"; then
+              echo "::error::断言失败: Qualcomm PPE 驱动未成功植入 QCA8081 时钟修复逻辑！"
+              FAIL=1
+            elif [ ! -s "$IPQ6018_PATCH" ]; then
+              echo "::error::断言失败: IPQ6018 GCC 时钟补丁缺失或为空 ($IPQ6018_PATCH)！"
+              FAIL=1
+            elif [ -e "$IPQ8074_CONFLICT" ]; then
+              echo "::error::断言失败: 检测到已废弃的 IPQ8074 冲突补丁残留 ($IPQ8074_CONFLICT)！"
+              FAIL=1
+            else
+              echo "  [PASS] Qualcomm PPE QCA8081 时钟修复逻辑与分频补丁校验通过。"
+            fi
+          fi
+
+          rm -f .config.seed
+
+          if [[ $FAIL -ne 0 ]]; then
+            echo "::error::配置断言校验失败，终止构建！"
+            exit 1
+          fi
+          echo "=== .config 配置断言校验全部通过 ==="
+
+      - name: Prepare Rust Toolchain
+        if: env.WRT_TEST != 'true'
+        run: |
+          cd ./wrt/
+
+          $GITHUB_WORKSPACE/.github/scripts/prepare-rust.sh
+
+      - name: Download Packages
+        if: env.WRT_TEST != 'true'
+        timeout-minutes: 35
+        shell: bash
+        run: |
+          cd ./wrt/
+          mkdir -p "$GITHUB_WORKSPACE/build-reports"
+          set -o pipefail
+          # Bound stalled upstream downloads and retain verbose URLs/errors for diagnosis.
+          timeout --foreground --signal=TERM --kill-after=60s 30m \
+            make download -j$(nproc) V=s 2>&1 | tee "$GITHUB_WORKSPACE/build-reports/download.log"
+
+      - name: Preflight ImmortalWrt Vsean APK mirrors
+        if: env.WRT_TEST != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          MIRROR_ROOT="https://mirrors.vsean.net/openwrt/releases/25.12.2"
+          ARCH="aarch64_cortex-a53"
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          for FEED in base luci packages routing telephony; do
+            URL="$MIRROR_ROOT/packages/$ARCH/$FEED/packages.adb"
+            OUT="$TMP_DIR/$FEED.adb"
+            echo "Checking ImmortalWrt APK mirror: $URL"
+            curl --fail --location --retry 5 --retry-all-errors --retry-delay 3 \
+              --connect-timeout 20 --max-time 180 --output "$OUT" "$URL"
+            SIZE="$(stat -c '%s' "$OUT")"
+            if [[ "$SIZE" -lt 256 ]]; then
+              echo "::error::ImmortalWrt mirror index is unexpectedly small ($SIZE bytes): $URL"
+              exit 1
+            fi
+          done
+
+      - name: Compile Firmware
+        if: env.WRT_TEST != 'true'
+        run: |
+          cd ./wrt/
+
+          mkdir -p $GITHUB_WORKSPACE/build-reports
+          make -j$(nproc) BUILD_TIME_LOG="$GITHUB_WORKSPACE/build-reports/parallel.tsv" || \
+            make -j1 V=s BUILD_TIME_LOG="$GITHUB_WORKSPACE/build-reports/serial.tsv"
+
+      - name: Validate PassWall APKs for PURE and PLUS
+        if: env.WRT_TEST != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd ./wrt/
+          mapfile -t MANIFESTS < <(find ./bin/targets -type f -name '*.manifest' | sort)
+          if (( ${#MANIFESTS[@]} == 0 )); then
+            echo "::error::No firmware manifest found after compilation."
+            exit 1
+          fi
+          MANIFEST="${MANIFESTS[0]}"
+
+          # Both profiles must publish all six packages into their own signed APK feed.
+          # PURE keeps them as m (manual install); PLUS includes them in the image.
+          for PKG in luci-app-passwall luci-i18n-passwall-zh-cn xray-core sing-box v2ray-geoip v2ray-geosite; do
+            mapfile -t APK_FILES < <(find ./bin/packages -type f -name "$PKG-*.apk" | sort)
+            if (( ${#APK_FILES[@]} != 1 )); then
+              echo "::error::Expected exactly one built APK for $PKG; found ${#APK_FILES[@]}."
+              printf '%s\\n' "${APK_FILES[@]}"
+              exit 1
+            fi
+            APK_BASENAME=$(basename "${APK_FILES[0]}")
+            PKG_VERSION="${APK_BASENAME#"$PKG"-}"
+            PKG_VERSION="${PKG_VERSION%.apk}"
+            if [[ -z "$PKG_VERSION" || "$PKG_VERSION" == "$APK_BASENAME" ]]; then
+              echo "::error::Could not parse built APK version for $PKG: $APK_BASENAME"
+              exit 1
+            fi
+
+            MANIFEST_VERSION=$(awk -v pkg="$PKG" '$1 == pkg {print $3; exit}' "$MANIFEST")
+            if [[ "$WRT_PROFILE" == "PLUS" ]]; then
+              if [[ "$MANIFEST_VERSION" != "$PKG_VERSION" ]]; then
+                echo "::error::PLUS firmware manifest version for $PKG ('$MANIFEST_VERSION') differs from APK ('$PKG_VERSION')."
+                exit 1
+              fi
+              echo "[PASS] PLUS preinstalls $PKG=$PKG_VERSION and publishes its APK."
+            else
+              if [[ -n "$MANIFEST_VERSION" ]]; then
+                echo "::error::PURE must not preinstall $PKG; found it in firmware manifest at $MANIFEST_VERSION."
+                exit 1
+              fi
+              echo "[PASS] PURE keeps $PKG out of firmware but publishes $PKG=$PKG_VERSION for manual installation."
+            fi
+
+            case "$PKG" in
+              luci-app-passwall) echo "PASSWALL_APP_VERSION=$PKG_VERSION" >> "$GITHUB_ENV" ;;
+              luci-i18n-passwall-zh-cn) echo "PASSWALL_LANG_VERSION=$PKG_VERSION" >> "$GITHUB_ENV" ;;
+              xray-core) echo "XRAY_CORE_VERSION=$PKG_VERSION" >> "$GITHUB_ENV" ;;
+              sing-box) echo "SING_BOX_VERSION=$PKG_VERSION" >> "$GITHUB_ENV" ;;
+              v2ray-geoip) echo "V2RAY_GEOIP_VERSION=$PKG_VERSION" >> "$GITHUB_ENV" ;;
+              v2ray-geosite) echo "V2RAY_GEOSITE_VERSION=$PKG_VERSION" >> "$GITHUB_ENV" ;;
+            esac
+          done
+
+          if grep -Eq '^CONFIG_PACKAGE_luci-app-passwall2=(y|m)$' .config; then
+            echo "::error::PassWall2 is forbidden in both PURE and PLUS profiles."
+            exit 1
+          fi
+
+      - name: Collect Build Reports
+        if: env.WRT_TEST != 'true' && always()
+        continue-on-error: true
+        run: |
+          cd ./wrt/
+
+          $GITHUB_WORKSPACE/.github/scripts/collect-build-reports.sh
+
+      - name: Upload Build Reports
+        if: env.WRT_TEST != 'true' && always()
+        continue-on-error: true
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: build-reports-${{env.WRT_CONFIG}}-${{env.WRT_PROFILE}}-${{env.WRT_INFO}}-${{github.run_attempt}}
+          path: ./build-reports/
+          retention-days: 7
+
+      - name: Save Build Cache
+        if: env.WRT_TEST != 'true' && success() && steps.check-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@9255dc7a253b0ccc959486e2bca901246202afeb # v5
+        with:
+          key: ${{env.WRT_CACHE_KEY}}
+          path: |
+            ./wrt/.ccache
+            ./wrt/staging_dir/host*
+            ./wrt/staging_dir/tool*
+
+      - name: Machine Information
+        run: |
+          cd ./wrt/
+
+          echo "======================="
+          lscpu | grep -E "name|Core|Thread"
+          echo "======================="
+          df -h
+          echo "======================="
+          du -h --max-depth=1
+          echo "======================="
+
+      - name: Package Firmware
+        run: |
+          cd ./wrt/ && mkdir -p ./upload/
+
+          cp -f ./.config ./upload/Config-"$WRT_CONFIG"-"$WRT_PROFILE"-"$WRT_INFO"-"$WRT_BRANCH"-"$WRT_DATE".txt
+          if [ -s "$GITHUB_WORKSPACE/package-versions.txt" ]; then
+            cp -f "$GITHUB_WORKSPACE/package-versions.txt" ./upload/Packages-"$WRT_CONFIG"-"$WRT_PROFILE"-"$WRT_INFO"-"$WRT_BRANCH"-"$WRT_DATE".txt
+          fi
+
+          if [[ $WRT_TEST != 'true' ]]; then
+            echo "WRT_KVER=$(find ./bin/targets/ -type f -name "*.manifest" -exec grep -oP '^kernel - \K[\d\.]+' {} \;)" >> $GITHUB_ENV
+            echo "WRT_LIST=$(find ./bin/targets/ -type f -name "*.manifest" -exec grep -oP '^luci-(app|theme)[^ ]*' {} \; | tr '\n' ' ')" >> $GITHUB_ENV
+
+            # Preserve this build's signed package repositories before cleanup.
+            WRT_ARCH=$(sed -n 's/^CONFIG_TARGET_ARCH_PACKAGES="\([^"]*\)"/\1/p' .config | head -n 1)
+            WRT_SUBTARGET=$(sed -n "s/^CONFIG_TARGET_${WRT_TARGET}_\\([A-Za-z0-9_]*\\)=y$/\1/p" .config | head -n 1)
+            if [[ -z "$WRT_ARCH" || -z "$WRT_SUBTARGET" ]]; then
+              echo "::error::Could not determine target package architecture/subtarget."
+              exit 1
+            fi
+            echo "WRT_SUBTARGET=$WRT_SUBTARGET" >> "$GITHUB_ENV"
+            echo "WRT_ARCH=$WRT_ARCH" >> "$GITHUB_ENV"
+            FEED_DIR="$GITHUB_WORKSPACE/apk-repository/$WRT_TAG"
+            TARGET_PACKAGE_DIR="./bin/targets/$WRT_TARGET/$WRT_SUBTARGET/packages"
+            ARCH_PACKAGE_DIR="./bin/packages/$WRT_ARCH"
+            test -d "$TARGET_PACKAGE_DIR" || { echo "::error::Missing target APK repository: $TARGET_PACKAGE_DIR"; exit 1; }
+            test -d "$ARCH_PACKAGE_DIR" || { echo "::error::Missing architecture APK repositories: $ARCH_PACKAGE_DIR"; exit 1; }
+            mkdir -p "$FEED_DIR/targets/$WRT_TARGET/$WRT_SUBTARGET/packages" "$FEED_DIR/packages/$WRT_ARCH"
+            cp -a "$TARGET_PACKAGE_DIR/." "$FEED_DIR/targets/$WRT_TARGET/$WRT_SUBTARGET/packages/"
+            cp -a "$ARCH_PACKAGE_DIR/." "$FEED_DIR/packages/$WRT_ARCH/"
+
+            mapfile -t APK_INDEXES < <(find "$FEED_DIR" -type f -name packages.adb | sort)
+            if (( ${#APK_INDEXES[@]} < 2 )); then
+              echo "::error::Expected target and architecture packages.adb indexes; found ${#APK_INDEXES[@]}."
+              find "$FEED_DIR" -maxdepth 6 -type f | sort
+              exit 1
+            fi
+            # APK v3 packages.adb uses an authenticated ADB container: the
+            # signature is embedded in the index, not stored as packages.adb.sig.
+            # Verify every copied index cryptographically with the same public
+            # key directory used by the build's apk mkndx invocation.
+            APK_HOST="./staging_dir/host/bin/apk"
+            if [[ ! -x "$APK_HOST" ]]; then
+              echo "::error::Host APK executable is missing: $APK_HOST"
+              exit 1
+            fi
+            # Do not accept a key from a package-install staging directory
+            # (for example base-files/ipkg-*/base-files/etc/apk/keys). Select
+            # the key and APK executable from the same completed target rootfs.
+            APK_PUBLIC_KEY=""
+            APK_ROOT=""
+            while IFS= read -r CANDIDATE_KEY; do
+              CANDIDATE_ROOT="${CANDIDATE_KEY%/etc/apk/keys/public-key.pem}"
+              if [[ -s "$CANDIDATE_KEY" && -x "$CANDIDATE_ROOT/usr/bin/apk" ]]; then
+                APK_PUBLIC_KEY="$CANDIDATE_KEY"
+                APK_ROOT="$CANDIDATE_ROOT"
+                break
+              fi
+            done < <(find ./build_dir -type f -path '*/etc/apk/keys/public-key.pem' -print | sort)
+
+            if [[ -z "$APK_PUBLIC_KEY" ]]; then
+              echo "::error::Could not find a completed firmware rootfs containing both the APK public key and /usr/bin/apk."
+              echo "Discovered APK public-key candidates:"
+              find ./build_dir -type f -path '*/etc/apk/keys/public-key.pem' -print | sort || true
+              echo "Discovered APK executable candidates:"
+              find ./build_dir -type f -path '*/usr/bin/apk' -print | sort || true
+              exit 1
+            fi
+            # apk-tools 3 silently loads no trusted keys when --keys-dir is relative.
+            # Canonicalize both paths so the host apk verifies the keys in this exact rootfs.
+            APK_ROOT="$(realpath "$APK_ROOT")"
+            APK_PUBLIC_KEY="$APK_ROOT/etc/apk/keys/public-key.pem"
+            APK_KEYS_DIR="$(realpath "$(dirname "$APK_PUBLIC_KEY")")"
+            test -s "$APK_PUBLIC_KEY"
+            # Ensure the actual firmware trusts the exact public key used for
+            # this build's signed APK indexes, not a stale or unrelated key.
+            if [[ ! -s ./public-key.pem || ! -s "$APK_KEYS_DIR/public-key.pem" ]]; then
+              echo "::error::Build or firmware APK public key is missing."
+              find "$APK_KEYS_DIR" -maxdepth 1 -type f -printf '%f\\n' 2>/dev/null || true
+              exit 1
+            fi
+            if ! cmp -s ./public-key.pem "$APK_KEYS_DIR/public-key.pem"; then
+              echo "::error::Firmware APK public key differs from this build's signing key."
+              sha256sum ./public-key.pem "$APK_KEYS_DIR/public-key.pem"
+              exit 1
+            fi
+            echo "Firmware APK public key matches this build's signing key."
+            # Guard against a mixed APK/libubox rootfs. The executable shipped
+            # in the image must resolve every libubox SONAME it requests.
+            APK_BINARY="$APK_ROOT/usr/bin/apk"
+            echo "Using completed firmware rootfs for APK verification: $APK_ROOT"
+            if ! command -v readelf >/dev/null 2>&1; then
+              echo "::error::readelf is required for APK/libubox ABI validation."
+              exit 1
+            fi
+            APK_LIBUBOX_NEEDED=$(readelf -d "$APK_BINARY" 2>/dev/null | sed -nE 's/.*Shared library: \[(libubox\.so\.[^]]+)\].*/\1/p' | head -n1)
+            if [[ -n "$APK_LIBUBOX_NEEDED" ]]; then
+              APK_LIBUBOX_FOUND=$(find "$APK_ROOT" \( -type f -o -type l \) -name "$APK_LIBUBOX_NEEDED" -print -quit)
+              if [[ -z "$APK_LIBUBOX_FOUND" ]]; then
+                echo "::error::APK requires $APK_LIBUBOX_NEEDED but that exact ABI is absent from the firmware rootfs."
+                find "$APK_ROOT" \( -type f -o -type l \) -name 'libubox.so.*' -printf '%p\n' | sort
+                exit 1
+              fi
+              echo "APK/libubox ABI verified: $APK_LIBUBOX_NEEDED -> $APK_LIBUBOX_FOUND"
+            else
+              echo "APK has no dynamic libubox SONAME dependency (static/other linkage)."
+            fi
+            # ImmortalWrt's keyring may ship a release or snapshots key name.
+            # Do not hard-code an OpenWrt-style filename: the definitive trust
+            # test below is apk update against the actual signed 25.12 indexes.
+            # Require at least one non-empty ImmortalWrt key in this firmware
+            # rootfs; apk itself must then authenticate every configured index.
+            mapfile -t IMMORTALWRT_KEYS < <(
+              find "$APK_KEYS_DIR" -maxdepth 1 -type f \
+                -name 'immortalwrt-*.pem' -size +0c -print | sort
+            )
+            if (( ${#IMMORTALWRT_KEYS[@]} == 0 )); then
+              echo "::error::Firmware rootfs has no non-empty ImmortalWrt APK trust key."
+              find "$APK_KEYS_DIR" -maxdepth 1 -type f -printf '%f\n' 2>/dev/null || true
+              exit 1
+            fi
+            printf 'ImmortalWrt APK trust key candidates: %s\n' "${IMMORTALWRT_KEYS[*]}"
+            if [[ ! -s "$APK_KEYS_DIR/immortalwrt-25.12.pem" ]]; then
+              echo "::error::Firmware is missing the ImmortalWrt 25.12 release key required by the pinned 25.12.2 mirror."
+              find "$APK_KEYS_DIR" -maxdepth 1 -type f -printf '%f\\n' | sort
+              exit 1
+            fi
+
+            # Verify repository signatures using the same apk update operation
+            # that routers execute. Include this build's local indexes and all
+            # five Vsean ImmortalWrt release indexes; do not disable trust checks.
+            MIRROR_ROOT="https://mirrors.vsean.net/openwrt/releases/25.12.2"
+            MIRROR_TMP="$(mktemp -d)"
+            trap 'rm -rf "$MIRROR_TMP"' EXIT
+            VERIFY_REPOS="$MIRROR_TMP/repositories.list"
+            : > "$VERIFY_REPOS"
+            for INDEX in "${APK_INDEXES[@]}"; do
+              echo "Queueing signed project APK index for apk update: $INDEX"
+              printf 'file://%s\n' "$INDEX" >> "$VERIFY_REPOS"
+            done
+            for FEED in base luci packages routing telephony; do
+              URL="$MIRROR_ROOT/packages/$WRT_ARCH/$FEED/packages.adb"
+              INDEX="$MIRROR_TMP/$FEED.adb"
+              echo "Downloading ImmortalWrt Vsean APK index: $URL"
+              curl --fail --location --retry 5 --retry-all-errors --retry-delay 3 \
+                --connect-timeout 20 --max-time 180 --output "$INDEX" "$URL"
+              if [[ "$(stat -c '%s' "$INDEX")" -lt 256 ]]; then
+                echo "::error::ImmortalWrt mirror index is unexpectedly small: $URL"
+                exit 1
+              fi
+              printf '%s\n' "$URL" >> "$VERIFY_REPOS"
+            done
+
+            mkdir -p "$MIRROR_TMP/cache"
+            echo "Authenticating all project and Vsean indexes with apk update..."
+            "$APK_HOST" --root "$APK_ROOT" --keys-dir "$APK_KEYS_DIR" \
+              --repositories-file "$VERIFY_REPOS" --cache-dir "$MIRROR_TMP/cache" \
+              update --force-refresh
+            echo "All project and five ImmortalWrt Vsean APK indexes passed apk signature verification."
+            for PKG_VERSION_PAIR in "luci-app-passwall:$PASSWALL_APP_VERSION" "luci-i18n-passwall-zh-cn:$PASSWALL_LANG_VERSION" "xray-core:$XRAY_CORE_VERSION" "sing-box:$SING_BOX_VERSION" "v2ray-geoip:$V2RAY_GEOIP_VERSION" "v2ray-geosite:$V2RAY_GEOSITE_VERSION"; do
+                PKG="${PKG_VERSION_PAIR%%:*}"
+                EXPECTED_VERSION="${PKG_VERSION_PAIR#*:}"
+                POLICY_OUTPUT=$("$APK_HOST" --root "$APK_ROOT" --keys-dir "$APK_KEYS_DIR" \
+                  --repositories-file "$VERIFY_REPOS" policy "$PKG" 2>&1)
+                echo "$POLICY_OUTPUT"
+                if ! grep -Fq -- "$EXPECTED_VERSION" <<< "$POLICY_OUTPUT"; then
+                  echo "::error::Signed APK indexes do not offer expected rolling version $PKG=$EXPECTED_VERSION."
+                  exit 1
+                fi
+                echo "[PASS] Signed runtime repository offers $PKG $EXPECTED_VERSION."
+            done
+            if [[ "$WRT_PROFILE" == "PLUS" ]]; then
+              # The PLUS image already contains the same versions as its signed feed.
+              UPGRADEABLE_PASSWALL=$("$APK_HOST" --root "$APK_ROOT" --keys-dir "$APK_KEYS_DIR" \
+                --repositories-file "$VERIFY_REPOS" list -u | grep -E '^(luci-app-passwall|luci-i18n-passwall-zh-cn|xray-core|sing-box|v2ray-geoip|v2ray-geosite)-' || true)
+              if [[ -n "$UPGRADEABLE_PASSWALL" ]]; then
+                echo "::error::PassWall packages/engines are still marked upgradeable in the fresh PLUS firmware rootfs:"
+                echo "$UPGRADEABLE_PASSWALL"
+                exit 1
+              fi
+            else
+              echo "[PASS] PURE signed APK repository exposes PassWall, zh-cn, Xray, sing-box, GeoIP and Geosite for manual installation."
+            fi
+            rm -rf "$MIRROR_TMP"
+            trap - EXIT
+            if find "$FEED_DIR" -type f \( -name '*private*' -o -name 'private-key.pem' \) | grep -q .; then
+              echo "::error::Private signing material must never be published."
+              exit 1
+            fi
+            printf 'APK_FEED_ROOT=%s\nAPK_FEED_BRANCH=%s\nAPK_FEED_TAG=%s\n' \
+              "$WRT_FEED_ROOT" "$WRT_FEED_BRANCH" "$WRT_TAG" > ./upload/apk-feed-info.txt
+            echo "Validated ${#APK_INDEXES[@]} signed APK indexes and embedded public key."
+
+            find ./bin/targets/ -iregex ".*\(buildinfo\|json\|sha256sums\|packages\)$" -exec rm -rf {} +
+
+            # Preserve upstream image filenames. Some target builders do not
+            # include "factory"/"sysupgrade" in every installable image name.
+            # Move all target outputs first, then identify firmware by image format.
+            if [[ -d ./bin/targets/ ]]; then
+              find ./bin/targets/ -type f -exec mv -f -t ./upload/ -- {} +
+            fi
+
+            mapfile -d '' FIRMWARE_FILES < <(
+              find ./upload/ -maxdepth 1 -type f \
+                \( -iname '*.bin' -o -iname '*.img' -o -iname '*.img.gz' \
+                   -o -iname '*.bin.gz' -o -iname '*.ubi' -o -iname '*.ubi.gz' \
+                   -o -iname '*.itb' -o -iname '*.fit' -o -iname '*.trx' \) -print0
+            )
+            if (( ${#FIRMWARE_FILES[@]} > 0 )); then
+              (cd ./upload/ && sha256sum "${FIRMWARE_FILES[@]##*/}" > sha256sums.txt)
+            else
+              echo "::error::No factory/sysupgrade firmware images were packaged. Available target files:"
+              find ./upload/ -maxdepth 1 -type f -printf '%f\n' | sort
+              exit 1
+            fi
+            make clean -j$(nproc)
+          fi
+
+      - name: Publish Signed APK Repository
+        if: env.WRT_TEST != 'true'
+        env:
+          GH_TOKEN: ${{github.token}}
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="$GITHUB_WORKSPACE/apk-repository/$WRT_TAG"
+          DEPLOY_DIR="$RUNNER_TEMP/apk-feed-$WRT_PROFILE"
+          AUTH_URL="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+
+          test -d "$SRC"
+          if git ls-remote --exit-code "$AUTH_URL" "refs/heads/$WRT_FEED_BRANCH" >/dev/null 2>&1; then
+            git clone --depth=1 --branch "$WRT_FEED_BRANCH" "$AUTH_URL" "$DEPLOY_DIR"
+          else
+            mkdir -p "$DEPLOY_DIR"
+            git -C "$DEPLOY_DIR" init -b "$WRT_FEED_BRANCH"
+            git -C "$DEPLOY_DIR" remote add origin "$AUTH_URL"
+          fi
+
+          mkdir -p "$DEPLOY_DIR/$WRT_TAG"
+          cp -a "$SRC/." "$DEPLOY_DIR/$WRT_TAG/"
+          mapfile -t OLD_TAGS < <(
+            find "$DEPLOY_DIR" -mindepth 1 -maxdepth 1 -type d \
+              -name "${WRT_CONFIG}-${WRT_PROFILE}-${WRT_INFO}-${WRT_BRANCH}-*" \
+              -printf '%f\n' | sort -r | tail -n +6
+          )
+          for OLD_TAG in "${OLD_TAGS[@]}"; do
+            rm -rf -- "$DEPLOY_DIR/$OLD_TAG"
+          done
+
+          # Rewrite the feed branch from a shallow snapshot so old package blobs
+          # do not accumulate in Git history. The newest five feed trees remain.
+          git -C "$DEPLOY_DIR" checkout --orphan publish-root
+          git -C "$DEPLOY_DIR" add -A
+          git -C "$DEPLOY_DIR" config user.name "github-actions[bot]"
+          git -C "$DEPLOY_DIR" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "$DEPLOY_DIR" commit -m "Publish signed APK feed $WRT_TAG"
+          git -C "$DEPLOY_DIR" push --force origin "HEAD:$WRT_FEED_BRANCH"
+
+          # packages.adb is an APK v3 authenticated index. Its signature is
+          # embedded in the ADB container; there is no packages.adb.sig sidecar.
+          # Query GitHub's Contents API (authenticated) to verify the exact files
+          # landed on the public feed branch without decoding the binary index.
+          # Discover every APK v3 index from the actual copied feed tree.
+          # Target has one index; architecture packages are split into base/luci/packages subfeeds.
+          mapfile -t PUBLISHED_INDEXES < <(find "$SRC" -type f -name packages.adb | sort)
+          if (( ${#PUBLISHED_INDEXES[@]} < 2 )); then
+            echo "::error::Expected at least target and architecture APK indexes; found ${#PUBLISHED_INDEXES[@]}."
+            find "$SRC" -maxdepth 7 -type f | sort
+            exit 1
+          fi
+          for INDEX in "${PUBLISHED_INDEXES[@]}"; do
+            RELATIVE_INDEX="${INDEX#"$SRC"/}"
+            FEED_PATH="$WRT_TAG/$RELATIVE_INDEX"
+            echo "Checking published APK repository index: $FEED_PATH"
+            gh api "repos/$GITHUB_REPOSITORY/contents/$FEED_PATH?ref=$WRT_FEED_BRANCH" --jq '.sha' >/dev/null
+          done
+                    # Confirm the public key is included with the published feed tree.
+          KEY_PATH="$WRT_TAG/targets/$WRT_TARGET/$WRT_SUBTARGET/packages/public-key.pem"
+          if [[ -f "$SRC/targets/$WRT_TARGET/$WRT_SUBTARGET/packages/public-key.pem" ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/contents/$KEY_PATH?ref=$WRT_FEED_BRANCH" --jq '.sha' >/dev/null
+          fi
+          for PKG in luci-app-passwall luci-i18n-passwall-zh-cn xray-core sing-box v2ray-geoip v2ray-geosite; do
+              case "$PKG" in
+                luci-app-passwall) EXPECTED_VERSION="$PASSWALL_APP_VERSION" ;;
+                luci-i18n-passwall-zh-cn) EXPECTED_VERSION="$PASSWALL_LANG_VERSION" ;;
+                xray-core) EXPECTED_VERSION="$XRAY_CORE_VERSION" ;;
+                sing-box) EXPECTED_VERSION="$SING_BOX_VERSION" ;;
+                v2ray-geoip) EXPECTED_VERSION="$V2RAY_GEOIP_VERSION" ;;
+                v2ray-geosite) EXPECTED_VERSION="$V2RAY_GEOSITE_VERSION" ;;
+              esac
+              EXPECTED_APK="$PKG-$EXPECTED_VERSION.apk"
+              mapfile -t PASSWALL_APKS < <(find "$SRC" -type f -name "$EXPECTED_APK" | sort)
+              if (( ${#PASSWALL_APKS[@]} != 1 )); then
+                echo "::error::Expected exactly one $EXPECTED_APK in the built APK feed; found ${#PASSWALL_APKS[@]}."
+                find "$SRC" -type f -name "$PKG-*.apk" -printf '%P\\n' | sort || true
+                exit 1
+              fi
+
+              APK_FILE="${PASSWALL_APKS[0]}"
+              RELATIVE_APK="${APK_FILE#"$SRC"/}"
+              LOCAL_BLOB_SHA=$(git hash-object "$APK_FILE")
+              FEED_PATH="$WRT_TAG/$RELATIVE_APK"
+              REMOTE_BLOB_SHA=$(gh api "repos/$GITHUB_REPOSITORY/contents/$FEED_PATH?ref=$WRT_FEED_BRANCH" --jq '.sha')
+
+              # APK v3 files are signed package archives, not plain tar files;
+              # .PKGINFO cannot reliably be extracted with tar -xOf. The package
+              # filename is generated from the same PKG_VERSION used by the
+              # manifest check above. Compare Git blob SHA to prove the exact
+              # verified build output was uploaded unchanged.
+              if [[ "$LOCAL_BLOB_SHA" != "$REMOTE_BLOB_SHA" ]]; then
+                echo "::error::Published $FEED_PATH differs from the locally built $EXPECTED_APK."
+                echo "Local blob:  $LOCAL_BLOB_SHA"
+                echo "Remote blob: $REMOTE_BLOB_SHA"
+                exit 1
+              fi
+              echo "Verified published PassWall APK: $FEED_PATH ($EXPECTED_VERSION; blob $REMOTE_BLOB_SHA)"
+          done
+          echo "Signed APK repository published; all ${#PUBLISHED_INDEXES[@]} authenticated packages.adb indexes are present: $WRT_FEED_ROOT"
+
+      - name: Build Summary
+        run: |
+          {
+            echo "## WRT Build Summary"
+            echo ""
+            echo "- Source: \`$WRT_SOURCE\`"
+            echo "- Branch: \`$WRT_BRANCH\`"
+            echo "- Config: \`$WRT_CONFIG\`"
+            echo "- Profile: \`$WRT_PROFILE\`"
+            echo "- Target: \`$WRT_TARGET\`"
+            echo "- Firmware mode: \`$WRT_WIFI\`"
+            echo "- Build time: \`$WRT_DATE\`"
+            echo "- Kernel: \`$WRT_KVER\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Config-only validation must never create a firmware Release.
+      - name: Upload Config Validation Artifact
+        if: env.WRT_TEST == 'true'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: config-validation-${{env.WRT_CONFIG}}-${{env.WRT_PROFILE}}-${{github.run_attempt}}
+          path: ./wrt/upload/Config-*.txt
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Release Firmware
+        if: env.WRT_TEST != 'true'
+        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
+        with:
+          tag_name: ${{ env.WRT_CONFIG }}-${{ env.WRT_PROFILE }}-${{ env.WRT_INFO }}-${{ env.WRT_BRANCH }}-${{ env.WRT_DATE }}
+          files: ./wrt/upload/*.*
+          body: |
+            📦 OpenWrt 自动编译固件（AX6600 / IPQ6010）
+            ━━━━━━━━━━━━━━━━━━━━━━━
+
+            📌 基本信息
+            <!-- 源码仓库：${{ env.WRT_REPO }} -->
+            <!-- 编译分支：${{ env.WRT_BRANCH }} -->
+            固件版本：${{ env.WRT_PROFILE }}
+            版本说明：${{ env.WRT_PROFILE_DESC }}
+            提交版本：${{ env.WRT_HASH }}
+            编译时间：${{ env.WRT_DATE }}
+            ━━━━━━━━━━━━━━━━━━━━━━━
+
+            📌 外部插件来源
+            ${{ env.WRT_PKG_INFO }}
+            ━━━━━━━━━━━━━━━━━━━━━━━
+
+            🧩 设备与平台
+            设备型号：${{ env.WRT_SOURCE }}
+            硬件平台：${{ env.WRT_TARGET }}
+            CPU架构：Qualcomm IPQ6010 / IPQ60xx
+            ━━━━━━━━━━━━━━━━━━━━━━━
+
+            ⚙️ 固件特性
+            - Qualcomm PPE 开源硬件加速 + Linux 原生 Flowtable 硬件卸载
+            - SONiC FullCone NAT1 游戏穿透支持
+            - 基于 Linux 6.18 LTS 内核 / firewall4 架构
+            - 常用 LuCI 插件预集成
+            - 云端自动编译更新与极速构建优化
+            - 支持自定义配置构建
+            ━━━━━━━━━━━━━━━━━━━━━━━
+
+            🔐 默认登录信息
+            管理地址：${{ env.WRT_IP }}
+            管理密码：首次通过有线 LAN 登录后，请立即设置 root 管理密码。
+            
+            WiFi 名称：${{ env.WRT_SSID }}
+            WiFi 密码：首次启动时在路由器本机随机生成；设置 root 密码后，通过 SSH 执行 `cat /root/wifi-initial-password` 查看。
+            ━━━━━━━━━━━━━━━━━━━━━━━
+
+            📶 WiFi 推荐设置（雅典娜三频三 WiFi）
+            - 2.4G（2×2）：信道 11，带宽 20MHz
+            - 5G-1 游戏频段（4×4）：信道 44，带宽 160MHz（无法开启或断流则回退 80MHz）
+            - 5G-2 影音频段（2×2）：信道 149，带宽 80MHz
+            - 通用：地区 US，发射功率 24 dBm，加密 WPA2-PSK（CCMP 算法）
+            ━━━━━━━━━━━━━━━━━━━━━━━
+            📥 下载与刷机说明
+            - 本 Release 为 ${{ env.WRT_PROFILE }} 版固件；两个版本分开发布，请从 README 下载入口按需选择
+            - 首次从原厂固件刷入：选文件名带 factory 的文件
+            - 已是 OpenWrt/ImmortalWrt 升级：选文件名带 sysupgrade 的文件
+            - 刷机 / 救砖完整教程：[刷机救砖教程](${{ github.server_url }}/${{ github.repository }}/blob/main/Docs/刷机救砖教程.md)
+            - Config-*.txt：本次编译的完整 .config 配置，便于复现或二次定制
+            - Packages-*.txt：外部插件（PassWall、Argon 主题等）的仓库与 commit 记录（纯净版无外部插件，无此文件）
+            - sha256sums.txt：固件校验文件，刷机前请先校验下载完整性（方法见 README 刷机前必读）
+
+            ⚠️ 风险提示
+            刷机存在风险，请确认：
+            - 已备份原厂固件
+            - 能进入 U-Boot 或 TTL 恢复
+            - 了解分区结构
+            ━━━━━━━━━━━━━━━━━━━━━━━
+
+            💡 插件信息
+            内置组件：
+            ${{ env.WRT_LIST }}
+
+            内核版本：
+            ${{ env.WRT_KVER }}
+
+  cache-rollover:
+    name: Roll cache generations
+    permissions:
+      actions: write
+      contents: read
+    needs: core
+    if: ${{ !inputs.WRT_TEST && needs.core.result == 'success' }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: wrt-cache-rollover-${{github.ref}}-${{needs.core.outputs.cache_prefix}}
+      cancel-in-progress: false
+    env:
+      GH_REPO: ${{github.repository}}
+      GH_TOKEN: ${{secrets.GITHUB_TOKEN}}
+      WRT_CACHE_PREFIX: ${{needs.core.outputs.cache_prefix}}
+      WRT_CACHE_KEY: ${{needs.core.outputs.cache_key}}
+      WRT_CACHE_STARTED: ${{needs.core.outputs.cache_started}}
+    steps:
+      - name: Roll Build Cache
+        # 清理异常只警告，不把已发布固件标为构建失败。
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          CACHES=$(gh cache list --repo "$GH_REPO" --key "$WRT_CACHE_PREFIX-" --ref "$GITHUB_REF" --limit 100 --json id,key,createdAt)
+          CURRENT_CREATED=$(jq -r --arg key "$WRT_CACHE_KEY" '[.[] | select(.key == $key) | .createdAt] | min // empty' <<< "$CACHES")
+          if [ -z "$CURRENT_CREATED" ]; then
+            echo "skip cache rollover: current cache is not available"
+            exit 0
+          fi
+
+          # 只清理早于本次恢复、且早于当前缓存的条目。
+          # 保护重叠构建新保存的缓存，也防止重跑旧提交删除较新的缓存。
+          jq -r --arg key "$WRT_CACHE_KEY" --arg started "$WRT_CACHE_STARTED" --arg current "$CURRENT_CREATED" \
+            '.[] | select(.key != $key and .createdAt < $started and .createdAt < $current) | .id' <<< "$CACHES" |
+            while IFS= read -r CACHE_ID; do
+              [ -n "$CACHE_ID" ] || continue
+              gh cache delete "$CACHE_ID" --repo "$GH_REPO" ||
+                echo "::warning::Failed to delete cache $CACHE_ID"
+            done
+ .config || { echo "::error::ImageBuilder must use remote signed APK repositories."; exit 1; }
 
           # Pin this firmware to its own immutable, signed APK repository.
           WRT_FEED_ROOT="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${WRT_FEED_BRANCH}/${WRT_TAG}"
