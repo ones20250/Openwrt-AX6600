@@ -345,7 +345,12 @@ jobs:
           # immutable signed APK feeds, not a bundled/stale package snapshot.
           printf 'CONFIG_IB=y\nCONFIG_IB_STANDALONE=n\nCONFIG_JSON_OVERVIEW_IMAGE_INFO=y\n' >> .config
           make defconfig -j$(nproc)
-          grep -q '^CONFIG_IB=y          WRT_FEED_ROOT="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${WRT_FEED_BRANCH}/${WRT_TAG}"
+          grep -Fq 'CONFIG_IB=y' .config || { echo "ImageBuilder support missing after defconfig"; exit 1; }
+          grep -Fq '# CONFIG_IB_STANDALONE is not set' .config || { echo "ImageBuilder must use remote signed APK repositories"; exit 1; }
+          grep -Fq 'CONFIG_JSON_OVERVIEW_IMAGE_INFO=y' .config || { echo "Image metadata JSON generation missing"; exit 1; }
+
+          # Pin this firmware to its own immutable, signed APK repository.
+          WRT_FEED_ROOT="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${WRT_FEED_BRANCH}/${WRT_TAG}"
           sed -i '/^CONFIG_VERSION_REPO=/d' .config
           printf 'CONFIG_VERSION_REPO="%s"\n' "$WRT_FEED_ROOT" >> .config
           make defconfig -j$(nproc)
